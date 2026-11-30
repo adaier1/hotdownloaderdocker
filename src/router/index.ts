@@ -34,6 +34,12 @@ const routes: RouteRecordRaw[] = [
         meta: { keepAlive: true },
     },
     {
+        path: '/upload',
+        name: 'upload',
+        component: () => import('../views/UploadView.vue'),
+        meta: { keepAlive: true },
+    },
+    {
         path: '/task',
         name: 'task',
         component: () => import('../views/TaskView.vue'),
@@ -49,6 +55,12 @@ const routes: RouteRecordRaw[] = [
         path: '/logs',
         name: 'logs',
         component: () => import('../views/LogView.vue'),
+        meta: { keepAlive: true },
+    },
+    {
+        path: '/plugins',
+        name: 'plugins',
+        component: () => import('../views/PluginsView.vue'),
         meta: { keepAlive: true },
     },
     {

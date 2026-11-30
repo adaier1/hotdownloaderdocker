@@ -1,12 +1,14 @@
 //! 独立进程的任务 HTTP 与 SSE 入口。连接只借用进程级运行时，不拥有下载任务。
 
 use std::convert::Infallible;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::stream;
+use hotdownloader_core::download::config::DownloadConfigProvider;
+use hotdownloader_core::download::filename::{allocate_unique_name, build_upload_stem, check_name};
 use hotdownloader_core::platforms::qqmusic::login::{self as qq_login, LoginCredentialStore};
 use hotdownloader_core::settings::patch::{SettingsPatch, SettingsPatchError};
 use hotdownloader_core::task::contract::CreateTaskRequest;
@@ -16,6 +18,7 @@ use hyper::body::{Frame, Incoming};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 use crate::music::{self, MusicRequest};
@@ -47,6 +50,12 @@ struct BatchRemoveRequest {
     task_ids: Vec<String>,
     #[serde(default)]
     delete_file: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadCheckRequest {
+    names: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +227,254 @@ fn event_stream(runtime: Arc<ServerRuntime>) -> Response<HttpBody> {
         .expect("固定的 SSE 响应头应始终有效")
 }
 
+/// 插件列表。目前只有一个内置插件，后续新增插件在此追加即可。
+fn plugin_summary(runtime: &ServerRuntime) -> Response<HttpBody> {
+    let store = runtime.plugins.fnmusic();
+    json_response(
+        StatusCode::OK,
+        json!({
+            "plugins": [{
+                "id": "fnmusic",
+                "name": "飞牛音乐库",
+                "description": "下载、上传或删除音乐后自动触发飞牛音乐曲库扫描",
+                "config": store.public_view(),
+                "last": store.last(),
+            }]
+        }),
+    )
+}
+
+/// 单次上传上限。上传流式写入下载目录下的临时文件，不整体占用进程内存。
+const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 允许上传的扩展名：只接受可直接播放的音频与歌词。
+const UPLOAD_EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "m4a", "aac", "wav", "ogg", "opus", "wma", "ape", "aiff", "aif", "wv", "lrc",
+];
+
+/// 加密容器必须先在客户端解密才能播放，直接拒绝并给出明确提示。
+const ENCRYPTED_EXTENSIONS: &[&str] = &[
+    "ncm", "mgg", "mflac", "qmc", "qmc0", "qmc2", "qmc3", "qmcflac", "qmcogg", "kgm", "kwm",
+];
+
+/// 上传音频到下载目录：文件字节放在请求体，文件名走查询参数 `name`。
+/// 不做转码或解密，只做文件名清洗、重名避让和落盘。
+async fn handle_upload(
+    request: Request<Incoming>,
+    runtime: Arc<ServerRuntime>,
+) -> Response<HttpBody> {
+    if request.method() != Method::POST {
+        return error_response(StatusCode::METHOD_NOT_ALLOWED, "上传只支持 POST");
+    }
+    let query = parse_query(request.uri().query().unwrap_or(""));
+    let Some(name) = query
+        .get("name")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+    else {
+        return error_response(StatusCode::BAD_REQUEST, "缺少文件名参数 name");
+    };
+    let extension = Path::new(&name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ENCRYPTED_EXTENSIONS.contains(&extension.as_str()) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            format!("加密格式 .{extension} 不支持上传，请先在客户端解密为普通音频后再上传"),
+        );
+    }
+    if !UPLOAD_EXTENSIONS.contains(&extension.as_str()) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            format!("不支持的文件类型 .{extension}；支持常见音频格式与 .lrc 歌词"),
+        );
+    }
+
+    let target_dir = PathBuf::from(runtime.environment.default_download_dir());
+    if let Err(error) = tokio::fs::create_dir_all(&target_dir).await {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("创建下载目录失败: {error}"),
+        );
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    // 临时文件保留真实扩展名，标签读取依赖格式探测；以点开头避免曲库扫描。
+    let temporary = target_dir.join(format!(
+        ".hotdownloader-upload-{}-{stamp}.{extension}",
+        std::process::id()
+    ));
+
+    let mut file = match tokio::fs::File::create(&temporary).await {
+        Ok(file) => file,
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("创建临时文件失败: {error}"),
+            )
+        }
+    };
+    let mut body = request.into_body();
+    let mut written: u64 = 0;
+    loop {
+        let frame = match body.frame().await {
+            Some(Ok(frame)) => frame,
+            Some(Err(error)) => {
+                let _ = tokio::fs::remove_file(&temporary).await;
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    format!("读取上传数据失败: {error}"),
+                );
+            }
+            None => break,
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        written += data.len() as u64;
+        if written > MAX_UPLOAD_BYTES {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE, "单个文件不能超过 512MB");
+        }
+        if let Err(error) = file.write_all(&data).await {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("写入上传文件失败: {error}"),
+            );
+        }
+    }
+    let flushed = file.flush().await;
+    drop(file);
+    if let Err(error) = flushed {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("写入上传文件失败: {error}"),
+        );
+    }
+    if written == 0 {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return error_response(StatusCode::BAD_REQUEST, "上传内容为空");
+    }
+
+    // 上传文件按系统命名模板重命名；加密容器或没有标签的文件保留原文件名。
+    let template = runtime.environment.current().naming_template;
+    let probe_path = temporary.clone();
+    let tags = tokio::task::spawn_blocking(move || {
+        hotdownloader_core::audio_tags::read_audio_tags(&probe_path)
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut notes: Vec<String> = Vec::new();
+    let upload_name = if tags.is_usable() {
+        let stem = build_upload_stem(
+            &template,
+            tags.title.as_deref().unwrap_or(""),
+            tags.artist.as_deref().unwrap_or(""),
+            tags.album.as_deref().unwrap_or(""),
+        );
+        match stem {
+            Some(stem) => {
+                let renamed = format!("{stem}.{extension}");
+                if renamed != name {
+                    notes.push("已按文件名模板重命名".to_string());
+                }
+                renamed
+            }
+            None => name.clone(),
+        }
+    } else {
+        name.clone()
+    };
+
+    let (target, final_name) = match allocate_unique_name(&target_dir, &upload_name) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&temporary).await;
+            return error_response(StatusCode::BAD_REQUEST, error);
+        }
+    };
+    if let Err(error) = tokio::fs::rename(&temporary, &target).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("保存文件失败: {error}"),
+        );
+    }
+
+    let size = tokio::fs::metadata(&target)
+        .await
+        .map(|value| value.len())
+        .unwrap_or(written);
+    let note = (!notes.is_empty()).then(|| notes.join("；"));
+    // 新文件已落盘，通知插件按配置触发音乐库扫描。
+    runtime.plugins.notify(crate::plugins::Trigger::Upload);
+    json_response(
+        StatusCode::OK,
+        json!({
+            "file": {
+                "name": final_name,
+                "path": target.to_string_lossy(),
+                "size": size,
+                "format": extension,
+                "note": note,
+            }
+        }),
+    )
+}
+
+/// 解析查询字符串并按 URL 规则还原文件名；文件名可能包含百分号编码的中文与空格。
+fn parse_query(query: &str) -> std::collections::HashMap<String, String> {
+    let mut values = std::collections::HashMap::new();
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        values.insert(decode_component(key), decode_component(value));
+    }
+    values
+}
+
+fn decode_component(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' if index + 2 < bytes.len() => {
+                let high = (bytes[index + 1] as char).to_digit(16);
+                let low = (bytes[index + 2] as char).to_digit(16);
+                match (high, low) {
+                    (Some(high), Some(low)) => {
+                        output.push((high * 16 + low) as u8);
+                        index += 3;
+                    }
+                    _ => {
+                        output.push(b'%');
+                        index += 1;
+                    }
+                }
+            }
+            b'+' => {
+                output.push(b' ');
+                index += 1;
+            }
+            byte => {
+                output.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&output).into_owned()
+}
+
 /// 所有任务变更都进入共享 TaskService；HTTP 层只做协议解析和响应编码。
 pub async fn handle(
     request: Request<Incoming>,
@@ -262,6 +519,9 @@ pub async fn handle(
     if !authorized {
         return Ok(error_response(StatusCode::UNAUTHORIZED, "访问凭据无效"));
     }
+    if path == "/api/upload" {
+        return Ok(handle_upload(request, runtime).await);
+    }
     let method = request.method().clone();
     let service = TaskService::new(
         &runtime.tasks,
@@ -277,6 +537,67 @@ pub async fn handle(
                         Ok(()) => json_response(StatusCode::OK, json!({ "ok": true })),
                         Err(error) => error_response(StatusCode::BAD_REQUEST, error),
                     }
+                }
+                Err(error) => error_response(StatusCode::BAD_REQUEST, error.to_string()),
+            },
+            Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+        },
+        (Method::GET, "/api/plugins") => plugin_summary(&runtime),
+        (Method::PUT, "/api/plugins/fnmusic") => match read_json(request).await {
+            Ok(value) => match runtime.plugins.fnmusic().apply(&value) {
+                Ok(_) => plugin_summary(&runtime),
+                Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+            },
+            Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+        },
+        (Method::POST, "/api/plugins/fnmusic/test") => {
+            // 表单值优先，便于保存前先验证；空 body 则测试已保存的配置。
+            let store = runtime.plugins.fnmusic();
+            let config = match read_optional_json(request).await {
+                Ok(value) if value.as_object().is_some_and(|map| !map.is_empty()) => {
+                    store.preview(&value)
+                }
+                Ok(_) => Ok(store.config()),
+                Err(error) => Err(error),
+            };
+            match config {
+                Ok(config) => match crate::plugins::fnmusic::test_login(&config).await {
+                    Ok(message) => {
+                        json_response(StatusCode::OK, json!({ "ok": true, "message": message }))
+                    }
+                    Err(error) => {
+                        json_response(StatusCode::OK, json!({ "ok": false, "message": error }))
+                    }
+                },
+                Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+            }
+        }
+        (Method::POST, "/api/plugins/fnmusic/scan") => {
+            let report = runtime
+                .plugins
+                .scan_now(crate::plugins::Trigger::Manual)
+                .await;
+            json_response(StatusCode::OK, json!(report))
+        }
+        (Method::POST, "/api/upload/check") => match read_json(request).await {
+            Ok(value) => match serde_json::from_value::<UploadCheckRequest>(value) {
+                Ok(input) => {
+                    // 一次最多检查 200 个名字，避免超长请求拖慢目录扫描。
+                    let target_dir = PathBuf::from(runtime.environment.default_download_dir());
+                    let items: Vec<Value> = input
+                        .names
+                        .iter()
+                        .take(200)
+                        .map(|name| match check_name(&target_dir, name) {
+                            Ok(result) => json!({
+                                "name": name,
+                                "exists": result.exists,
+                                "suggested": result.suggested,
+                            }),
+                            Err(error) => json!({ "name": name, "error": error }),
+                        })
+                        .collect();
+                    json_response(StatusCode::OK, json!({ "items": items }))
                 }
                 Err(error) => error_response(StatusCode::BAD_REQUEST, error.to_string()),
             },
@@ -389,7 +710,13 @@ pub async fn handle(
                     runtime.environment.default_download_dir(),
                     &input.paths,
                 ) {
-                    Ok(result) => json_response(StatusCode::OK, json!(result)),
+                    Ok(result) => {
+                        // 文件确实被删掉了才触发扫描，避免空操作也打一次接口。
+                        if result.deleted > 0 {
+                            runtime.plugins.notify(crate::plugins::Trigger::Delete);
+                        }
+                        json_response(StatusCode::OK, json!(result))
+                    }
                     Err(error) => error_response(StatusCode::BAD_REQUEST, error),
                 },
                 Err(error) => error_response(StatusCode::BAD_REQUEST, error.to_string()),

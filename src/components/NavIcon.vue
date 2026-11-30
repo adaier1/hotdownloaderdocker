@@ -16,6 +16,11 @@
       <circle cx="6" cy="18" r="3" />
       <circle cx="18" cy="16" r="3" />
     </template>
+    <template v-else-if="name === 'upload'">
+      <path d="M12 16V4" />
+      <path d="m6.5 9.5 5.5-5.5 5.5 5.5" />
+      <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+    </template>
     <template v-else-if="name === 'task'">
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
       <polyline points="7 10 12 15 17 10" />
@@ -28,6 +33,12 @@
     </template>
     <template v-else-if="name === 'library'">
       <path d="M4 6a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.4.6L13 6h5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z" />
+    </template>
+    <template v-else-if="name === 'plugins'">
+      <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
+      <path d="M17 13.5v6M14 16.5h6" />
     </template>
     <template v-else-if="name === 'account'">
       <circle cx="12" cy="8" r="3.5" />
@@ -43,6 +54,6 @@
 
 <script setup lang="ts">
 defineProps<{
-  name: 'dashboard' | 'search' | 'playlist' | 'task' | 'library' | 'logs' | 'account' | 'settings'
+  name: 'dashboard' | 'search' | 'playlist' | 'upload' | 'task' | 'library' | 'logs' | 'plugins' | 'account' | 'settings'
 }>()
 </script>

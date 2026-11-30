@@ -258,6 +258,7 @@ struct ServerProgress {
     tasks: Arc<TaskState>,
     events: Arc<ServerEvents>,
     notify: Arc<crate::notify::NotifyConfig>,
+    plugins: Arc<crate::plugins::PluginRuntime>,
 }
 
 impl DownloadProgressSink for ServerProgress {
@@ -271,6 +272,8 @@ impl DownloadProgressSink for ServerProgress {
 
     fn completed(&self, task_id: &str, final_path: &str, _saf_folder_uri: Option<String>) {
         self.tasks.completed(task_id, final_path);
+        // 新文件落盘后通知插件（目前是飞牛音乐库扫描），触发策略由插件配置决定。
+        self.plugins.notify(crate::plugins::Trigger::Download);
         // 完成后异步推送通知，失败不影响任务状态。
         if let Some(task) = self.tasks.get(task_id) {
             let notify = self.notify.clone();
@@ -391,6 +394,8 @@ pub struct ServerRuntime {
     pub mcp_key: Arc<crate::mcp::McpKey>,
     pub shortcut_key: Arc<crate::shortcut::ShortcutKey>,
     pub notify: Arc<crate::notify::NotifyConfig>,
+    /// 插件运行时（飞牛音乐库自动扫描等）。
+    pub plugins: Arc<crate::plugins::PluginRuntime>,
     pub web_dir: PathBuf,
     auth_path: PathBuf,
     settings_patch_lock: Mutex<()>,
@@ -406,6 +411,7 @@ impl ServerRuntime {
         let mcp_key = Arc::new(crate::mcp::McpKey::load(&data_dir)?);
         let shortcut_key = Arc::new(crate::shortcut::ShortcutKey::load(&data_dir)?);
         let notify = Arc::new(crate::notify::NotifyConfig::load(&data_dir)?);
+        let plugins = crate::plugins::PluginRuntime::start(&data_dir);
         let environment = Arc::new(ServerEnvironment::load(&data_dir)?);
         let logs = Arc::new(LogBuffer::load(&data_dir));
         let events = Arc::new(ServerEvents::new(logs.clone()));
@@ -415,6 +421,7 @@ impl ServerRuntime {
             tasks: tasks.clone(),
             events: events.clone(),
             notify: notify.clone(),
+            plugins: plugins.clone(),
         });
         let netease_store = Arc::new(hotdownloader_core::platforms::netease::login::Store::new(
             data_dir.join("netease-credentials.json"),
@@ -463,6 +470,7 @@ impl ServerRuntime {
             mcp_key,
             shortcut_key,
             notify,
+            plugins,
             web_dir: std::env::var_os("HOTDOWNLOADER_WEB_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("./dist")),

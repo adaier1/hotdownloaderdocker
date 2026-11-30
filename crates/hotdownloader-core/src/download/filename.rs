@@ -1,5 +1,6 @@
 use crate::download::context::SongInfo;
 use md5::{Digest, Md5};
+use std::path::{Path, PathBuf};
 
 pub const MAX_COMPONENT_LENGTH: usize = 255;
 
@@ -154,9 +155,159 @@ pub fn build_filename(template: &str, info: &SongInfo) -> String {
     }
 }
 
+/// 按命名模板为上传文件生成文件名主干；没有可用字段时返回 `None`，调用方保留原文件名。
+///
+/// 上传文件没有音质信息，`{quality}` 留空；模板里的空字段会留下连续分隔符，
+/// 这里按 `" - "` 拆分后丢掉空段，避免生成 `周杰伦 -  - ` 这样的名字。
+pub fn build_upload_stem(template: &str, title: &str, artist: &str, album: &str) -> Option<String> {
+    let raw = apply_template(template, artist, title, album, "");
+    let sanitized = sanitize_name(&raw);
+    let stem = sanitized
+        .split(" - ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" - ");
+    let stem = stem.trim().to_string();
+    (!stem.is_empty()).then_some(stem)
+}
+
+/// 上传前探测名称是否已存在，并给出可直接使用的候选名。
+pub struct NameCheck {
+    pub exists: bool,
+    /// 不冲突时就是清洗后的原名，冲突时是追加序号后的候选名。
+    pub suggested: String,
+}
+
+/// 在下载目录里预先检查同名文件，供上传接口在接收字节前提示用户。
+pub fn check_name(target_dir: &Path, raw: &str) -> Result<NameCheck, String> {
+    let (stem, extension) = split_upload_name(raw)?;
+    let units = component_budget(target_dir);
+    let plain = bounded_filename(&stem, &extension, "", units)?;
+    if !target_dir.join(&plain).exists() {
+        return Ok(NameCheck {
+            exists: false,
+            suggested: plain,
+        });
+    }
+    let (_, suggested) = allocate_unique_name(target_dir, raw)?;
+    Ok(NameCheck {
+        exists: true,
+        suggested,
+    })
+}
+
+/// 为上传文件在目标目录分配不冲突的文件名，复用下载的文件名清洗与长度规则。
+///
+/// 只取客户端路径的最后一段，避免浏览器传来的完整路径影响落盘位置；
+/// 同名时依次尝试 ` (1)`、` (2)`，与下载重复文件策略保持一致。
+pub fn allocate_unique_name(target_dir: &Path, raw: &str) -> Result<(PathBuf, String), String> {
+    let (stem, extension) = split_upload_name(raw)?;
+    let units = component_budget(target_dir);
+
+    for index in 0..1000 {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!(" ({index})")
+        };
+        let name = bounded_filename(&stem, &extension, &suffix, units)?;
+        let candidate = target_dir.join(&name);
+        if !candidate.exists() {
+            return Ok((candidate, name));
+        }
+    }
+    Err("同名文件过多，无法生成新的文件名".into())
+}
+
+/// 拆出清洗后的文件名主干与扩展名，上传检查与落盘共用同一套规则。
+fn split_upload_name(raw: &str) -> Result<(String, String), String> {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return Err("文件名无效".into());
+    }
+    let cleaned = sanitize_name(base);
+    let path = Path::new(&cleaned);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches([' ', '.']);
+    let stem = if stem.is_empty() {
+        "未命名文件".to_string()
+    } else {
+        stem.to_string()
+    };
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_string();
+    Ok((stem, extension))
+}
+
+fn component_budget(target_dir: &Path) -> usize {
+    crate::download::path::filename_unit_budget(target_dir, false).unwrap_or(MAX_COMPONENT_LENGTH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_stem_follows_naming_template_and_skips_empty_parts() {
+        assert_eq!(
+            build_upload_stem("{artist} - {song}", "晴天", "周杰伦", "叶惠美").as_deref(),
+            Some("周杰伦 - 晴天")
+        );
+        // 上传文件没有音质，{quality} 空置后不能留下尾随分隔符。
+        assert_eq!(
+            build_upload_stem("{song} - {artist} - {quality}", "晴天", "周杰伦", "").as_deref(),
+            Some("晴天 - 周杰伦")
+        );
+        assert_eq!(
+            build_upload_stem("{album}", "", "", "").as_deref(),
+            None
+        );
+        assert!(build_upload_stem("  ", "晴天", "周杰伦", "").is_none());
+    }
+
+    #[test]
+    fn name_check_reports_existing_files_and_suggests_free_names() {
+        let dir = std::env::temp_dir().join(format!("hd-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let check = check_name(&dir, "晴天.mp3").unwrap();
+        assert!(!check.exists);
+        assert_eq!(check.suggested, "晴天.mp3");
+
+        std::fs::write(dir.join("晴天.mp3"), b"x").unwrap();
+        let check = check_name(&dir, "晴天.mp3").unwrap();
+        assert!(check.exists);
+        assert_eq!(check.suggested, "晴天 (1).mp3");
+
+        assert!(check_name(&dir, "../").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn uploaded_names_drop_client_paths_and_get_unique_suffixes() {
+        let dir = std::env::temp_dir().join(format!("hd-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (path, name) = allocate_unique_name(&dir, "../Music/晴天.mp3").unwrap();
+        assert_eq!(name, "晴天.mp3");
+        assert_eq!(path, dir.join("晴天.mp3"));
+
+        std::fs::write(&path, b"x").unwrap();
+        let (_, second) = allocate_unique_name(&dir, "晴天.mp3").unwrap();
+        assert_eq!(second, "晴天 (1).mp3");
+
+        assert!(allocate_unique_name(&dir, "..").is_err());
+        assert!(allocate_unique_name(&dir, "/").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn portable_bounds_preserve_unicode_extensions_and_distinguish_long_titles() {

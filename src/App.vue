@@ -3,9 +3,11 @@
     class="app-root">
     <n-dialog-provider>
       <n-notification-provider>
-        <NavLayout v-if="native || webSession.authorized" />
-        <WebAccessGate v-else />
-        <UpdateChecker v-if="native" :show-entry="false" show-modal />
+        <n-message-provider>
+          <NavLayout v-if="native || webSession.authorized" />
+          <WebAccessGate v-else />
+          <UpdateChecker v-if="native" :show-entry="false" show-modal />
+        </n-message-provider>
       </n-notification-provider>
     </n-dialog-provider>
   </n-config-provider>
@@ -13,7 +15,7 @@
 
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { NConfigProvider, NDialogProvider, NNotificationProvider, dateZhCN, zhCN } from 'naive-ui'
+import { NConfigProvider, NDialogProvider, NMessageProvider, NNotificationProvider, dateZhCN, zhCN } from 'naive-ui'
 import NavLayout from './components/NavLayout.vue'
 import UpdateChecker from './components/settings/UpdateChecker.vue'
 import WebAccessGate from './components/WebAccessGate.vue'

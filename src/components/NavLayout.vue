@@ -186,16 +186,18 @@ type NavItem = {
     label: string
     /** 窄屏底部导航使用的短标签，缺省时沿用 label */
     shortLabel?: string
-    icon: 'dashboard' | 'search' | 'playlist' | 'task' | 'library' | 'logs' | 'account' | 'settings'
+    icon: 'dashboard' | 'search' | 'playlist' | 'upload' | 'task' | 'library' | 'logs' | 'plugins' | 'account' | 'settings'
 }
 
 const primaryItems: NavItem[] = [
     { key: '/dashboard', label: '总览', icon: 'dashboard' },
     { key: '/search', label: '搜索', icon: 'search' },
     { key: '/playlist', label: '解析', icon: 'playlist' },
+    { key: '/upload', label: '上传音频', shortLabel: '上传', icon: 'upload' },
     { key: '/task', label: '下载任务', icon: 'task' },
     { key: '/library', label: '曲库', icon: 'library' },
     { key: '/logs', label: '日志', icon: 'logs' },
+    { key: '/plugins', label: '插件', icon: 'plugins' },
 ]
 
 const secondaryItems: NavItem[] = [

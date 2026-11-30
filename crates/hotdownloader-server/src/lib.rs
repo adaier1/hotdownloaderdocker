@@ -7,6 +7,7 @@ pub mod logs;
 pub mod mcp;
 pub mod music;
 pub mod notify;
+pub mod plugins;
 pub mod qr;
 pub mod runtime;
 pub mod shortcut;
