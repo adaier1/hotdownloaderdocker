@@ -700,3 +700,9 @@ Frontend:
   vue-router                                           5.3.1                          MIT
   vueuc                                                0.4.66                         MIT
   webpack-virtual-modules                              0.6.2                          MIT
+
+Reference implementations:
+
+  madrays/trackferry                                   MIT                            https://github.com/madrays/trackferry
+    小米音响插件（plugins/xiaomi）的流令牌取流、接管时序与语音口令状态机
+    参考该项目的协议实现与实测经验；界面、图标与文案未复制。
