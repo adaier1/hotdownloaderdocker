@@ -1,15 +1,17 @@
-//! 插件运行时。当前只有一个插件：飞牛音乐曲库自动扫描。
+//! 插件运行时。当前有两个插件：飞牛音乐曲库自动扫描、小米音响。
 //!
 //! 下载、上传、删除音乐后把触发写入内存队列，由后台任务按配置决定立即、
 //! 延迟还是只按固定间隔执行，避免连续操作把扫描请求打爆。
 
 pub mod fnmusic;
+pub mod xiaomi;
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fnmusic::{FnMusicStore, ScanMode, ScanReport};
 use tokio::sync::Notify;
+use xiaomi::XiaomiStore;
 
 /// 触发来源，用于结果展示与日志。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +42,8 @@ struct Pending {
 
 pub struct PluginRuntime {
     fnmusic: FnMusicStore,
+    /// 小米音响：扫码登录、音箱列表与模式。
+    xiaomi: Arc<XiaomiStore>,
     pending: Mutex<Option<Pending>>,
     /// 定时扫描最近一次执行时间；配置改变间隔后立即按新值计算。
     last_periodic: Mutex<Option<Instant>>,
@@ -48,8 +52,12 @@ pub struct PluginRuntime {
 
 impl PluginRuntime {
     pub fn start(data_dir: &std::path::Path) -> Arc<Self> {
+        let xiaomi = XiaomiStore::load(data_dir);
+        // 已有关联账号时后台读一次音箱，不阻塞服务启动。
+        xiaomi.warm_up();
         let runtime = Arc::new(Self {
             fnmusic: FnMusicStore::load(data_dir),
+            xiaomi,
             pending: Mutex::new(None),
             last_periodic: Mutex::new(None),
             wake: Notify::new(),
@@ -61,6 +69,10 @@ impl PluginRuntime {
 
     pub fn fnmusic(&self) -> &FnMusicStore {
         &self.fnmusic
+    }
+
+    pub fn xiaomi(&self) -> &Arc<XiaomiStore> {
+        &self.xiaomi
     }
 
     /// 下载 / 上传 / 删除完成后调用；按配置决定是否以及何时扫描。

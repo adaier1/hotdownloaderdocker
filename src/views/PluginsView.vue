@@ -5,7 +5,7 @@
                 <div class="eyebrow">Plugins · 插件</div>
                 <div class="page-title">插件中心</div>
                 <div class="page-sub">
-                    把下载、解析、上传和删除动作接到外部服务上。点击卡片配置，右侧可手动触发扫描。
+                    把下载、解析、上传和删除动作接到外部服务上。点击卡片配置，卡片右下角可直接触发该插件的主动作。
                 </div>
             </div>
         </header>
@@ -36,14 +36,14 @@
                         {{ formatTime(item.last.at) }} · {{ item.last.trigger }} ·
                         {{ item.last.success ? '成功' : '失败' }}
                     </span>
-                    <span v-else class="last-result is-muted">尚未触发过扫描</span>
+                    <span v-else class="last-result is-muted">{{ emptyHint(item) }}</span>
 
                     <div class="card-actions">
-                        <button class="icon-button" type="button" title="立即扫描"
-                            :disabled="scanningId === item.id" @click.stop="scanFromCard(item)">
+                        <button class="icon-button" type="button" :title="actionTitle(item)"
+                            :disabled="busyId === item.id" @click.stop="runCardAction(item)">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
                                 stroke-linecap="round" stroke-linejoin="round"
-                                :class="{ spinning: scanningId === item.id }" aria-hidden="true">
+                                :class="{ spinning: busyId === item.id }" aria-hidden="true">
                                 <path d="M20.5 12a8.5 8.5 0 1 1-2.5-6" />
                                 <path d="M20.5 3.5V9H15" />
                             </svg>
@@ -141,6 +141,8 @@
                 </div>
             </template>
         </n-modal>
+
+        <SpeakerCenterPanel v-model:show="showXiaomi" @changed="reload" />
     </div>
 </template>
 
@@ -159,23 +161,27 @@ import {
     NSwitch,
     useMessage,
 } from 'naive-ui'
+import SpeakerCenterPanel from '../components/plugins/SpeakerCenterPanel.vue'
 import {
     fetchPlugins,
     saveFnMusic,
     scanFnMusic,
     testFnMusic,
+    type FnMusicConfig,
     type PluginInfo,
     type ScanMode,
 } from '../api/plugins'
+import { syncXiaomi } from '../api/xiaomi'
 
 const message = useMessage()
 const loading = ref(true)
 const plugins = ref<PluginInfo[]>([])
 const active = ref<PluginInfo | null>(null)
 const showSettings = ref(false)
+const showXiaomi = ref(false)
 const saving = ref(false)
 const testing = ref(false)
-const scanningId = ref<string | null>(null)
+const busyId = ref<string | null>(null)
 
 const form = reactive({
     enabled: false,
@@ -194,12 +200,29 @@ const pluginLast = computed(() => active.value?.last ?? null)
 
 /** 每个插件使用自己的图标；未提供时回退到站点图标。 */
 function pluginIcon(id: string): string {
-    return id === 'fnmusic' ? '/plugins/fnmusic.png' : '/favicon.svg'
+    if (id === 'fnmusic') return '/plugins/fnmusic.png'
+    if (id === 'xiaomi') return '/plugins/xiaomi.svg'
+    return '/favicon.svg'
+}
+
+/** 卡片底部空状态：每个插件的「最近一次」含义不同。 */
+function emptyHint(item: PluginInfo): string {
+    if (item.id === 'xiaomi') return '还没有关联小米账号'
+    return '尚未触发过扫描'
+}
+
+function actionTitle(item: PluginInfo): string {
+    return item.action === 'sync' ? '重新读音箱列表' : '立即扫描'
 }
 
 function openSettings(item: PluginInfo) {
     active.value = item
-    const config = item.config
+    // 小米插件有自己的向导面板；其余插件共用飞牛表单。
+    if (item.id === 'xiaomi') {
+        showXiaomi.value = true
+        return
+    }
+    const config = item.config as FnMusicConfig
     form.enabled = config.enabled
     form.baseUrl = config.baseUrl
     form.username = config.username
@@ -244,6 +267,15 @@ async function load() {
     }
 }
 
+/** 子面板里改过状态后重新拉一次列表，不显示整页 loading。 */
+async function reload() {
+    try {
+        plugins.value = await fetchPlugins()
+    } catch (error) {
+        message.error(errorText(error))
+    }
+}
+
 async function save() {
     saving.value = true
     try {
@@ -272,11 +304,19 @@ async function test() {
     }
 }
 
-/** 卡片上的手动扫描：不打开设置弹窗，直接把结果写回卡片。 */
-async function scanFromCard(item: PluginInfo) {
-    if (scanningId.value) return
-    scanningId.value = item.id
+/** 卡片上的动作：飞牛立即扫描，小米读音箱。都不打开弹窗。 */
+async function runCardAction(item: PluginInfo) {
+    if (busyId.value) return
+    busyId.value = item.id
     try {
+        if (item.action === 'sync') {
+            const report = await syncXiaomi()
+            await reload()
+            if (report.outcome === 'ok') message.success(`读出 ${report.count} 台音箱`)
+            else if (report.outcome === 'empty') message.warning('账号下没有小爱音箱')
+            else message.error(report.error || '读取音箱失败')
+            return
+        }
         const report = await scanFnMusic()
         const current = plugins.value.find((value) => value.id === item.id)
         if (current) current.last = report
@@ -286,7 +326,7 @@ async function scanFromCard(item: PluginInfo) {
     } catch (error) {
         message.error(errorText(error))
     } finally {
-        scanningId.value = null
+        busyId.value = null
     }
 }
 
@@ -488,8 +528,8 @@ onMounted(load)
 }
 
 .form-section {
-    padding-top: 14px;
-    margin-top: 4px;
+    padding-top: 16px;
+    margin-top: 16px;
     border-top: 1px solid var(--border);
 }
 
@@ -498,23 +538,25 @@ onMounted(load)
     gap: 12px;
     align-items: center;
     justify-content: space-between;
-    padding: 2px 0 8px;
+    padding: 2px 0 10px;
 }
 
 .form-inline {
     display: flex;
     gap: 12px;
     align-items: center;
-    margin: -4px 0 12px;
+    margin: 8px 0 0;
+    padding-left: 22px;
 }
 
 .form-label {
-    font-size: 13px;
+    font-size: 14px;
+    font-weight: 500;
     color: var(--text);
 }
 
 .form-hint {
-    margin: 0 0 12px;
+    margin: 6px 0 16px;
     font-size: 12px;
     line-height: 1.6;
     color: var(--text-tertiary, var(--text-secondary));
@@ -523,7 +565,7 @@ onMounted(load)
 .mode-group {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
 }
 
 .last-scan {
@@ -532,7 +574,7 @@ onMounted(load)
     gap: 6px 10px;
     align-items: baseline;
     padding: 10px 12px;
-    margin-top: 4px;
+    margin-top: 0;
     font-size: 12px;
     color: var(--text-secondary);
     background: var(--bg);

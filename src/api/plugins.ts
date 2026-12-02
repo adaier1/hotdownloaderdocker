@@ -23,11 +23,26 @@ export interface ScanReport {
     trigger: string
 }
 
+/** 卡片右下角的动作：飞牛触发扫描，小米读音箱。 */
+export type PluginAction = 'scan' | 'sync'
+
+/** 小米插件的卡片视图，账号细节在 `api/xiaomi.ts` 里。 */
+export interface XiaomiCardConfig {
+    enabled: boolean
+    linked: boolean
+    userId: string | null
+    relinkRequired: boolean
+    speakerCount: number
+    lastSync: unknown
+}
+
 export interface PluginInfo {
     id: string
     name: string
     description: string
-    config: FnMusicConfig
+    action: PluginAction
+    /** 各插件的配置结构不同，按 `id` 收窄后使用。 */
+    config: FnMusicConfig | XiaomiCardConfig
     last: ScanReport | null
 }
 
