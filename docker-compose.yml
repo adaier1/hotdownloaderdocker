@@ -26,6 +26,8 @@
 #   DATA_PATH     数据目录（宿主机），默认 ./data
 #   DOWNLOAD_PATH 下载目录（宿主机），默认 ./downloads
 #   TZ            时区，默认 Asia/Shanghai
+#   HOTDOWNLOADER_STREAM_BASE 小米音箱拉流地址（如 http://192.168.31.198:18087）；
+#                 不跟随浏览器 / FRP 访问地址，容器内建议显式填写宿主机局域网 IP + WEB_PORT
 # ============================================================
 
 services:
@@ -43,6 +45,9 @@ services:
       HOTDOWNLOADER_DATA_DIR: /data
       HOTDOWNLOADER_WEB_DIR: /app/dist
       HOTDOWNLOADER_DOWNLOAD_DIR: /downloads
+      # 小米音箱拉流地址：默认自动识别（容器里通常是容器 IP，局域网设备不可达）；
+      # 有 FRP / 端口映射时请显式填写宿主机局域网地址，例如 http://192.168.31.198:18087
+      HOTDOWNLOADER_STREAM_BASE: ${HOTDOWNLOADER_STREAM_BASE:-}
       AUTH_USERNAME: ${AUTH_USERNAME:-}
       AUTH_PASSWORD: ${AUTH_PASSWORD:-}
       HOTDOWNLOADER_TOKEN: ${HOTDOWNLOADER_TOKEN:-}

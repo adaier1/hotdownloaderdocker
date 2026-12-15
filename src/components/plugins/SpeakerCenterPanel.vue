@@ -12,6 +12,11 @@
             <div class="sc-tabs">
                 <button type="button" class="sc-tab" :class="{ 'is-active': tab === 'account' }"
                     @click="tab = 'account'">账号设置</button>
+                <button type="button" class="sc-tab" :class="{ 'is-active': tab === 'library' }"
+                    @click="tab = 'library'">
+                    曲库
+                    <span class="sc-tab-hint">{{ fnSaved ? '已登录' : '未登录' }}</span>
+                </button>
                 <button type="button" class="sc-tab" :class="{ 'is-active': tab === 'voice' }"
                     @click="tab = 'voice'">
                     语音识别设置
@@ -120,7 +125,197 @@
                     </template>
                 </template>
 
-                <!-- 二、语音识别设置 -->
+                <!-- 二、曲库：登录飞牛音乐账号 -->
+                <template v-else-if="tab === 'library'">
+                    <div class="sc-status">
+                        <span class="sc-status-dot" :class="fnSaved ? 'is-on' : 'is-off'" />
+                        <span>{{ fnSaved ? '飞牛音乐账号已登录' : '尚未登录飞牛音乐账号' }}</span>
+                        <span v-if="fnSaved" class="is-muted">· {{ fnConfig?.username }} @ {{ fnConfig?.baseUrl }}</span>
+                    </div>
+
+                    <!-- 当前歌单播放队列 -->
+                    <div v-if="queue" class="sc-queue">
+                        <div class="sc-queue-head">
+                            <div class="sc-queue-info">
+                                <div class="sc-queue-title">
+                                    {{ queue.playlistName }}
+                                    <span class="sc-queue-pos">{{ queue.index + 1 }} / {{ queue.total }}</span>
+                                </div>
+                                <div class="sc-queue-track">
+                                    {{ queueTrack ? [queueTrack.title || '未命名曲目', queueTrack.artist].filter(Boolean).join(' · ') : '—' }}
+                                </div>
+                            </div>
+                            <div class="sc-queue-actions">
+                                <n-button quaternary size="small" :loading="fnQueueBusy === 'previous'"
+                                    :disabled="!!fnQueueBusy || !account.linked" @click="onQueueControl('previous')">上一首</n-button>
+                                <n-button quaternary size="small" :loading="fnQueueBusy === 'next'"
+                                    :disabled="!!fnQueueBusy || !account.linked" @click="onQueueControl('next')">下一首</n-button>
+                                <n-button quaternary size="small" :loading="fnQueueBusy === 'stop'"
+                                    :disabled="!!fnQueueBusy || !account.linked" @click="onQueueControl('stop')">停止</n-button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div v-if="fnLoading" class="sc-center"><n-spin size="small" /></div>
+                    <div v-else-if="fnLoadError" class="sc-empty">
+                        <div class="sc-row-title">读取飞牛音乐账号失败</div>
+                        <div class="sc-row-desc">{{ fnLoadError }}</div>
+                        <div class="sc-empty-action">
+                            <n-button size="small" @click="loadFnConfig">重试</n-button>
+                        </div>
+                    </div>
+
+                    <template v-else-if="fnConfig">
+                        <!-- 已登录：账号摘要 -->
+                        <template v-if="fnSaved && !fnEditing">
+                            <div class="sc-row">
+                                <div class="sc-row-text">
+                                    <div class="sc-row-title">飞牛音乐账号</div>
+                                    <div class="sc-row-desc">
+                                        已登录 <strong>{{ fnConfig.username }}</strong>，与「飞牛音乐库」插件共用这一份账号配置。
+                                        <template v-if="fnTestMessage">
+                                            <br />
+                                            <span :class="fnTestOk ? 'is-ok' : 'is-bad'">
+                                                {{ fnTestOk ? '✓' : '×' }} {{ fnTestMessage }}
+                                            </span>
+                                        </template>
+                                    </div>
+                                </div>
+                                <div class="sc-row-control">
+                                    <n-button quaternary size="small" :loading="fnTesting" @click="testFnLogin">测试连接</n-button>
+                                    <n-button quaternary size="small" @click="startFnEdit">修改账号</n-button>
+                                </div>
+                            </div>
+                        </template>
+
+                        <!-- 未登录或修改中：登录表单 -->
+                        <template v-else>
+                            <div class="sc-row sc-row-head">
+                                <div class="sc-row-text">
+                                    <div class="sc-row-title">{{ fnSaved ? '修改飞牛音乐账号' : '登录飞牛音乐账号' }}</div>
+                                    <div class="sc-row-desc">
+                                        用飞牛 NAS 上飞牛音乐（trim.music）的账号密码登录。凭据保存在本机，直接复用「飞牛音乐库」插件的配置，密码不会回传页面。
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="sc-login-card">
+                                <div class="sc-field">
+                                    <span class="sc-field-label">NAS 地址</span>
+                                    <n-input v-model:value="fnForm.baseUrl" placeholder="http://192.168.1.10:5666" clearable />
+                                </div>
+                                <div class="sc-field-row">
+                                    <div class="sc-field">
+                                        <span class="sc-field-label">飞牛音乐账号</span>
+                                        <n-input v-model:value="fnForm.username" placeholder="飞牛音乐账号" clearable />
+                                    </div>
+                                    <div class="sc-field">
+                                        <span class="sc-field-label">密码</span>
+                                        <n-input v-model:value="fnForm.password" type="password" show-password-on="click"
+                                            :placeholder="fnConfig.hasPassword ? '已保存，留空不修改' : '飞牛音乐密码'" clearable />
+                                    </div>
+                                </div>
+                                <div class="sc-login-actions">
+                                    <span v-if="fnError" class="is-error">{{ fnError }}</span>
+                                    <n-button v-if="fnSaved" size="small" :disabled="fnConnecting" @click="cancelFnEdit">取消</n-button>
+                                    <n-button type="primary" :loading="fnConnecting" @click="loginFnMusic">
+                                        {{ fnSaved ? '保存修改' : '登录并保存' }}
+                                    </n-button>
+                                </div>
+                            </div>
+                        </template>
+
+                        <!-- 飞牛歌单：点播建立播放队列 -->
+                        <div class="sc-row sc-row-head">
+                            <div class="sc-row-text">
+                                <div class="sc-row-title">飞牛歌单</div>
+                                <div class="sc-row-desc">
+                                    点一个歌单，小米音响会按顺序连播并自动切下一首；语音说「播放 XX 歌单」也能点。
+                                </div>
+                            </div>
+                            <div class="sc-row-control">
+                                <n-button size="small" :loading="fnPlaylistsLoading" :disabled="!fnSaved"
+                                    @click="loadFnPlaylists(true)">刷新歌单</n-button>
+                            </div>
+                        </div>
+
+                        <div v-if="!fnSaved" class="sc-empty sc-list-empty">
+                            <div class="sc-row-desc">登录飞牛音乐账号后，这里会列出你的飞牛歌单。</div>
+                        </div>
+                        <div v-else-if="fnPlaylistsLoading && !fnPlaylists.length" class="sc-center">
+                            <n-spin size="small" />
+                        </div>
+                        <div v-else-if="fnPlaylists.length" class="sc-playlists">
+                            <div v-for="playlist in fnPlaylists" :key="playlist.guid" class="sc-playlist"
+                                :class="{ 'is-playing': queue?.playlistGuid === playlist.guid }">
+                                <div class="sc-playlist-main">
+                                    <div class="sc-playlist-name">{{ playlist.name || '未命名歌单' }}</div>
+                                    <div class="sc-playlist-count">{{ playlist.trackCount }} 首</div>
+                                </div>
+                                <n-button size="small" :loading="fnPlayingGuid === playlist.guid"
+                                    :disabled="!!fnPlayingGuid"
+                                    @click="onPlayPlaylist(playlist)">
+                                    {{ queue?.playlistGuid === playlist.guid ? '重播' : '播放' }}
+                                </n-button>
+                            </div>
+                        </div>
+                        <div v-else class="sc-empty sc-list-empty">
+                            <div class="sc-row-desc">{{ fnPlaylistsError || '还没有歌单。' }}</div>
+                        </div>
+
+                        <!-- 飞牛曲库曲目 -->
+                        <div class="sc-row sc-row-head">
+                            <div class="sc-row-text">
+                                <div class="sc-row-title">飞牛曲库曲目</div>
+                                <div class="sc-row-desc">
+                                    小米音响点歌会直接从这里检索并播放，音频由本服务从飞牛音乐代理取流。
+                                    <template v-if="fnSaved">
+                                        当前{{ fnQuery.trim() ? `匹配 ${fnTracksTotal} 首` : `共 ${fnTracksTotal} 首` }}<template
+                                            v-if="fnTracks.length < fnTracksTotal">，显示前 {{ fnTracks.length }} 首</template>。
+                                    </template>
+                                </div>
+                            </div>
+                            <div class="sc-row-control">
+                                <n-input v-model:value="fnQuery" size="small" placeholder="筛选歌名或歌手" clearable
+                                    style="width: 142px" @update:value="onFnQueryChange" />
+                                <n-button size="small" :loading="fnTracksLoading" :disabled="!fnSaved"
+                                    @click="loadFnTracks(true)">刷新</n-button>
+                            </div>
+                        </div>
+
+                        <div v-if="!fnSaved" class="sc-empty sc-list-empty">
+                            <div class="sc-row-desc">登录飞牛音乐账号后，这里会列出飞牛曲库里的曲目。</div>
+                        </div>
+                        <div v-else-if="fnTracksLoading && !fnTracks.length" class="sc-center">
+                            <n-spin size="small" />
+                        </div>
+                        <div v-else-if="fnTracks.length" class="sc-tracks">
+                            <div v-for="track in fnTracks" :key="track.guid" class="sc-track">
+                                <div class="sc-track-main">
+                                    <div class="sc-track-title">{{ track.title || '未命名曲目' }}</div>
+                                    <div class="sc-track-meta">
+                                        {{ [track.artist, track.album].filter(Boolean).join(' · ') || '未知歌手' }}
+                                    </div>
+                                </div>
+                                <span v-if="track.format" class="sc-track-format">
+                                    {{ track.format.toUpperCase() }}
+                                </span>
+                            </div>
+                        </div>
+                        <div v-else class="sc-empty sc-list-empty">
+                            <div class="sc-row-desc">
+                                {{ fnTracksError || (fnQuery.trim() ? '没有匹配的曲目。' : '飞牛曲库里还没有曲目。') }}
+                            </div>
+                        </div>
+
+                        <p class="sc-foot">
+                            这里登录的账号与插件中心的「飞牛音乐库」共用配置；修改账号会同步影响该插件的自动扫描触发。<br />
+                            音箱推流地址由服务端确定（不跟随浏览器 / FRP 地址）：
+                            <code>{{ state?.streamBase || '未识别，请配置 HOTDOWNLOADER_STREAM_BASE' }}</code>
+                        </p>
+                    </template>
+                </template>
+
+                <!-- 三、语音识别设置 -->
                 <template v-else-if="tab === 'voice'">
                     <div v-if="!account.linked" class="sc-empty">
                         <div class="sc-row-title">语音识别需要先关联小米账号</div>
@@ -245,7 +440,7 @@
                             <div class="sc-row-text">
                                 <div class="sc-row-title">手动点歌</div>
                                 <div class="sc-row-desc">
-                                    从本地曲库挑一首推给音箱，验证接管链路是否通。留空则随机取一首。
+                                    从飞牛音乐曲库挑一首推给音箱，验证接管链路是否通。留空则随机取一首。
                                     <template v-if="playReport">
                                         <br />
                                         <span :class="playReport.ok ? 'is-ok' : 'is-bad'">
@@ -287,7 +482,7 @@
                     </template>
                 </template>
 
-                <!-- 三、流程 -->
+                <!-- 四、流程 -->
                 <template v-else>
                     <VoiceFlow :record="records[0] ?? null" :records="records" :enabled="form.enabled"
                         :linked="account.linked" :speaker-name="speakers[0]?.displayName ?? ''"
@@ -310,10 +505,22 @@ import { NButton, NInput, NModal, NSelect, NSpin, NSwitch, NTimePicker, useDialo
 import CountStepper from './CountStepper.vue'
 import VoiceFlow from './VoiceFlow.vue'
 import {
+    fetchPlugins,
+    saveFnMusic,
+    testFnMusic,
+    type FnMusicConfig,
+    type FnMusicPayload,
+} from '../../api/plugins'
+import {
     cancelXiaomiQr,
+    controlQueue,
     fetchListening,
     fetchXiaomi,
+    fetchXiaomiPlaylists,
     fetchXiaomiQr,
+    fetchXiaomiQueue,
+    fetchXiaomiTracks,
+    playPlaylist,
     playSong,
     readHeardNow,
     saveListening,
@@ -321,10 +528,14 @@ import {
     startXiaomiQr,
     syncXiaomi,
     unlinkXiaomi,
+    type FnPlaylistInfo,
     type HeardRecord,
     type ListeningSettings,
     type PlayReport,
+    type FnTrackInfo,
     type ListeningView,
+    type QueueAction,
+    type QueueState,
     type SpeakerMode,
     type XiaomiQr,
     type XiaomiSpeaker,
@@ -350,13 +561,39 @@ const reading = ref(false)
 const playing = ref(false)
 const playKeyword = ref('')
 const playReport = ref<PlayReport | null>(null)
-/** 顶部导航：账号设置 / 语音识别设置。 */
-const tab = ref<'account' | 'voice' | 'flow'>('account')
+/** 顶部导航：账号设置 / 曲库 / 语音识别设置 / 流程。 */
+type PanelTab = 'account' | 'library' | 'voice' | 'flow'
+const tab = ref<PanelTab>('account')
 const state = ref<XiaomiState | null>(null)
 const qr = ref<XiaomiQr | null>(null)
 const qrError = ref('')
 const now = ref(Date.now())
 const listening = ref<ListeningView | null>(null)
+
+/** 曲库页的飞牛音乐账号：直接读写「飞牛音乐库」插件配置，两处共用同一份凭据。 */
+const fnConfig = ref<FnMusicConfig | null>(null)
+const fnLoading = ref(false)
+const fnLoadError = ref('')
+const fnForm = reactive({ baseUrl: '', username: '', password: '' })
+const fnError = ref('')
+const fnEditing = ref(false)
+const fnConnecting = ref(false)
+const fnTesting = ref(false)
+const fnTestOk = ref(false)
+const fnTestMessage = ref('')
+const fnTracks = ref<FnTrackInfo[]>([])
+const fnTracksTotal = ref(0)
+const fnTracksLoading = ref(false)
+const fnTracksLoaded = ref(false)
+const fnTracksError = ref('')
+const fnQuery = ref('')
+let fnSearchTimer: number | undefined
+const fnPlaylists = ref<FnPlaylistInfo[]>([])
+const fnPlaylistsLoading = ref(false)
+const fnPlaylistsLoaded = ref(false)
+const fnPlaylistsError = ref('')
+const fnPlayingGuid = ref('')
+const fnQueueBusy = ref<QueueAction | ''>('')
 
 /** 与后端默认值一致；打开面板时用服务端返回值覆盖。 */
 const form = reactive<ListeningSettings>({
@@ -383,6 +620,19 @@ let polls = 0
 let busy = false
 
 const account = computed(() => state.value?.account ?? { linked: false })
+/** 已保存飞牛音乐地址、账号和密码，视为已登录。 */
+const fnSaved = computed(() => {
+    const config = fnConfig.value
+    return Boolean(
+        config && config.baseUrl.trim() && config.username.trim() && config.hasPassword,
+    )
+})
+const queue = computed<QueueState | null>(() => state.value?.queue ?? null)
+const queueTrack = computed(() => {
+    const current = queue.value
+    if (!current || current.tracks.length === 0) return null
+    return current.tracks[current.index] ?? current.tracks[0] ?? null
+})
 const speakers = computed<XiaomiSpeaker[]>(() => state.value?.speakers ?? [])
 const takeoverCount = computed(() => speakers.value.filter((item) => item.mode === 'takeover').length)
 const relinkWarning = computed(() => Boolean(account.value.relinkRequired))
@@ -439,6 +689,7 @@ watch(
         }
         qrError.value = ''
         tab.value = 'account'
+        void loadFnConfig()
         await loadState()
         if (account.value.linked) {
             // 打开就顺手刷一次音箱在线状态，不弹提示。
@@ -449,10 +700,24 @@ watch(
     },
 )
 
+// 切到曲库页时才拉账号、歌单与曲目，打开面板本身不发额外请求。
+watch(tab, (value) => {
+    if (value !== 'library') return
+    void refreshQueue()
+    if (!fnConfig.value) {
+        if (!fnLoading.value) void loadFnConfig()
+        return
+    }
+    if (!fnSaved.value) return
+    if (!fnTracksLoaded.value && !fnTracksLoading.value) void loadFnTracks(false)
+    if (!fnPlaylistsLoaded.value && !fnPlaylistsLoading.value) void loadFnPlaylists(false)
+})
+
 onUnmounted(() => {
     stopTicking()
     stopListening()
     if (saveTimer) clearTimeout(saveTimer)
+    if (fnSearchTimer) clearTimeout(fnSearchTimer)
 })
 
 async function loadListening() {
@@ -474,7 +739,18 @@ function startListening() {
                 listening.value = data
             })
             .catch(() => undefined)
+        void refreshQueue()
     }, 3000)
+}
+
+/** 面板打开时轻量同步队列，语音切歌后按钮与进度也能跟上。 */
+async function refreshQueue() {
+    try {
+        const next = await fetchXiaomiQueue()
+        if (state.value) state.value.queue = next
+    } catch {
+        // 队列只是辅助状态，拉不到不打扰用户。
+    }
 }
 
 function stopListening() {
@@ -686,6 +962,263 @@ function unlink() {
     })
 }
 
+function applyFnConfig(config: FnMusicConfig) {
+    fnConfig.value = config
+    fnForm.baseUrl = config.baseUrl
+    fnForm.username = config.username
+    fnForm.password = ''
+}
+
+async function loadFnConfig() {
+    fnLoading.value = true
+    fnLoadError.value = ''
+    try {
+        const list = await fetchPlugins()
+        const plugin = list.find((item) => item.id === 'fnmusic')
+        if (!plugin) throw new Error('插件列表里没有「飞牛音乐库」')
+        applyFnConfig(plugin.config as FnMusicConfig)
+        fnEditing.value = false
+        fnQuery.value = ''
+        fnTracks.value = []
+        fnTracksTotal.value = 0
+        fnTracksLoaded.value = false
+        fnTracksError.value = ''
+        fnPlaylists.value = []
+        fnPlaylistsLoaded.value = false
+        fnPlaylistsError.value = ''
+        void loadFnTracks(false)
+        void loadFnPlaylists(false)
+    } catch (error) {
+        fnLoadError.value = errorText(error)
+    } finally {
+        fnLoading.value = false
+    }
+}
+
+/** 沿用飞牛插件的其它字段，只替换登录相关的地址与凭据。 */
+function fnPayload(): FnMusicPayload | null {
+    const config = fnConfig.value
+    if (!config) return null
+    return {
+        enabled: config.enabled,
+        baseUrl: fnForm.baseUrl.trim(),
+        username: fnForm.username.trim(),
+        password: fnForm.password,
+        scanMode: config.scanMode,
+        delaySeconds: config.delaySeconds,
+        scheduleEnabled: config.scheduleEnabled,
+        intervalMinutes: config.intervalMinutes,
+        scheduleLibraryGuids: [...config.scheduleLibraryGuids],
+        scanAll: config.scanAll,
+        libraryGuid: config.libraryGuid,
+        scanOnDelete: config.scanOnDelete,
+    }
+}
+
+async function loginFnMusic() {
+    const payload = fnPayload()
+    if (!payload || !fnConfig.value) return
+    fnError.value = ''
+    fnTestMessage.value = ''
+    if (!payload.baseUrl) {
+        fnError.value = '请填写 NAS 地址'
+        return
+    }
+    if (!payload.username) {
+        fnError.value = '请填写飞牛音乐账号'
+        return
+    }
+    if (!payload.password && !fnConfig.value.hasPassword) {
+        fnError.value = '请填写飞牛音乐密码'
+        return
+    }
+    fnConnecting.value = true
+    try {
+        const tested = await testFnMusic(payload)
+        if (!tested.ok) {
+            fnError.value = tested.message || '登录失败'
+            message.error(fnError.value)
+            return
+        }
+        const list = await saveFnMusic(payload)
+        const current = list.find((item) => item.id === 'fnmusic')
+        if (current) applyFnConfig(current.config as FnMusicConfig)
+        fnEditing.value = false
+        fnQuery.value = ''
+        fnTracks.value = []
+        fnTracksTotal.value = 0
+        fnTracksLoaded.value = false
+        fnPlaylists.value = []
+        fnPlaylistsLoaded.value = false
+        fnPlaylistsError.value = ''
+        message.success(`飞牛音乐账号已登录：${payload.username}`)
+        emit('changed')
+        await Promise.all([loadFnTracks(false), loadFnPlaylists(false)])
+    } catch (error) {
+        fnError.value = errorText(error)
+        message.error(fnError.value)
+    } finally {
+        fnConnecting.value = false
+    }
+}
+
+async function testFnLogin() {
+    fnTesting.value = true
+    fnTestOk.value = false
+    fnTestMessage.value = ''
+    try {
+        const result = await testFnMusic()
+        fnTestOk.value = result.ok
+        fnTestMessage.value = result.message
+        if (result.ok) message.success(result.message || '连接成功')
+        else message.error(result.message || '连接失败')
+    } catch (error) {
+        fnTestOk.value = false
+        fnTestMessage.value = errorText(error)
+        message.error(fnTestMessage.value)
+    } finally {
+        fnTesting.value = false
+    }
+}
+
+function startFnEdit() {
+    if (!fnConfig.value) return
+    applyFnConfig(fnConfig.value)
+    fnError.value = ''
+    fnEditing.value = true
+}
+
+function cancelFnEdit() {
+    if (fnConfig.value) applyFnConfig(fnConfig.value)
+    fnError.value = ''
+    fnEditing.value = false
+}
+
+let fnTracksRequest = 0
+
+async function loadFnTracks(notify = false) {
+    const requestId = ++fnTracksRequest
+    if (!fnSaved.value) {
+        fnTracks.value = []
+        fnTracksTotal.value = 0
+        fnTracksLoaded.value = false
+        fnTracksLoading.value = false
+        fnTracksError.value = ''
+        return
+    }
+    fnTracksLoading.value = true
+    fnTracksError.value = ''
+    try {
+        const result = await fetchXiaomiTracks(fnQuery.value)
+        if (requestId !== fnTracksRequest) return
+        fnTracksLoaded.value = true
+        if (result.ok) {
+            fnTracks.value = result.tracks
+            fnTracksTotal.value = result.total
+        } else {
+            fnTracks.value = []
+            fnTracksTotal.value = 0
+            fnTracksError.value = result.message || '读取飞牛曲库失败'
+            if (notify) message.error(fnTracksError.value)
+        }
+    } catch (error) {
+        if (requestId !== fnTracksRequest) return
+        fnTracks.value = []
+        fnTracksTotal.value = 0
+        fnTracksError.value = errorText(error)
+        if (notify) message.error(fnTracksError.value)
+    } finally {
+        if (requestId === fnTracksRequest) fnTracksLoading.value = false
+    }
+}
+
+/** 输入筛选词后稍等片刻再查，避免每敲一个字就请求一次。 */
+function onFnQueryChange(_value: string) {
+    if (fnSearchTimer) clearTimeout(fnSearchTimer)
+    fnSearchTimer = window.setTimeout(() => {
+        fnSearchTimer = undefined
+        void loadFnTracks(false)
+    }, 350)
+}
+
+let fnPlaylistsRequest = 0
+
+async function loadFnPlaylists(notify = false) {
+    const requestId = ++fnPlaylistsRequest
+    if (!fnSaved.value) {
+        fnPlaylists.value = []
+        fnPlaylistsLoaded.value = false
+        fnPlaylistsLoading.value = false
+        fnPlaylistsError.value = ''
+        return
+    }
+    fnPlaylistsLoading.value = true
+    fnPlaylistsError.value = ''
+    try {
+        const result = await fetchXiaomiPlaylists()
+        if (requestId !== fnPlaylistsRequest) return
+        fnPlaylistsLoaded.value = true
+        if (result.ok) {
+            fnPlaylists.value = result.playlists
+            if (result.playlists.length === 0) fnPlaylistsError.value = '账号下还没有歌单。'
+        } else {
+            fnPlaylists.value = []
+            fnPlaylistsError.value = result.message || '读取飞牛歌单失败'
+            if (notify) message.error(fnPlaylistsError.value)
+        }
+    } catch (error) {
+        if (requestId !== fnPlaylistsRequest) return
+        fnPlaylists.value = []
+        fnPlaylistsError.value = errorText(error)
+        if (notify) message.error(fnPlaylistsError.value)
+    } finally {
+        if (requestId === fnPlaylistsRequest) fnPlaylistsLoading.value = false
+    }
+}
+
+async function onPlayPlaylist(playlist: FnPlaylistInfo) {
+    if (fnPlayingGuid.value) return
+    if (!account.value.linked) {
+        message.warning('请先在「账号设置」里关联小米账号')
+        return
+    }
+    if (!speakers.value.some((item) => item.mode === 'takeover')) {
+        message.warning('请先把一台音箱设为「接管」模式')
+        return
+    }
+    fnPlayingGuid.value = playlist.guid
+    try {
+        const result = await playPlaylist(playlist.guid)
+        if (state.value) state.value.queue = result.queue ?? null
+        if (result.ok) message.success(`开始播放歌单：${playlist.name || '未命名歌单'}`)
+        else message.error(result.message || '歌单播放失败')
+    } catch (error) {
+        message.error(errorText(error))
+    } finally {
+        fnPlayingGuid.value = ''
+    }
+}
+
+async function onQueueControl(action: QueueAction) {
+    if (fnQueueBusy.value) return
+    fnQueueBusy.value = action
+    try {
+        const result = await controlQueue(action)
+        if (state.value) state.value.queue = result.queue ?? null
+        if (result.ok) {
+            message.success(
+                action === 'stop' ? '已停止播放' : action === 'next' ? '已切到下一首' : '已切到上一首',
+            )
+        } else {
+            message.error(result.message || '操作失败')
+        }
+    } catch (error) {
+        message.error(errorText(error))
+    } finally {
+        fnQueueBusy.value = ''
+    }
+}
+
 function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error)
 }
@@ -796,6 +1329,12 @@ function metaText(speaker: XiaomiSpeaker): string {
     color: #a5772f;
 }
 
+.sc-status .is-muted {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .sc-status-dot {
     width: 6px;
     height: 6px;
@@ -805,6 +1344,10 @@ function metaText(speaker: XiaomiSpeaker): string {
 
 .sc-status-dot.is-on {
     background: #4d7a58;
+}
+
+.sc-status-dot.is-off {
+    background: #b9b3a8;
 }
 
 .sc-status-dot.is-sleep {
@@ -828,6 +1371,205 @@ function metaText(speaker: XiaomiSpeaker): string {
 .sc-row.is-parent {
     padding-bottom: 10px;
     border-bottom: none;
+}
+
+/* 表单与列表前的标题行：下面紧跟自己的卡片，不需要分隔线。 */
+.sc-row.sc-row-head {
+    padding-bottom: 8px;
+    border-bottom: none;
+}
+
+/* 曲库页：飞牛音乐账号登录表单 */
+.sc-login-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px;
+    background: var(--bg);
+    border-radius: 10px;
+}
+
+.sc-field {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.sc-field-row {
+    display: flex;
+    gap: 12px;
+}
+
+.sc-field-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.sc-login-actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: flex-end;
+    padding-top: 2px;
+}
+
+.sc-login-actions .is-error {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: #b1463c;
+}
+
+/* 曲库页：当前播放队列 */
+.sc-queue {
+    padding: 12px 14px;
+    margin-top: 12px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.sc-queue-head {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.sc-queue-info {
+    min-width: 0;
+}
+
+.sc-queue-title {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.sc-queue-pos {
+    font-family: var(--mono, monospace);
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--text-tertiary, var(--text-secondary));
+}
+
+.sc-queue-track {
+    margin-top: 3px;
+    overflow: hidden;
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sc-queue-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 2px;
+}
+
+/* 曲库页：飞牛歌单列表 */
+.sc-playlists {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0 12px;
+}
+
+.sc-playlist {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 14px;
+    background: var(--bg);
+    border: 1px solid transparent;
+    border-radius: 10px;
+}
+
+.sc-playlist.is-playing {
+    border-color: var(--accent);
+}
+
+.sc-playlist-main {
+    min-width: 0;
+}
+
+.sc-playlist-name {
+    overflow: hidden;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sc-playlist-count {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--text-tertiary, var(--text-secondary));
+}
+
+/* 曲库页：飞牛曲目列表 */
+.sc-tracks {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0 4px;
+}
+
+.sc-track {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 14px;
+    background: var(--bg);
+    border-radius: 10px;
+}
+
+.sc-track-main {
+    min-width: 0;
+}
+
+.sc-track-title {
+    overflow: hidden;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sc-track-meta {
+    margin-top: 2px;
+    overflow: hidden;
+    font-size: 11.5px;
+    color: var(--text-tertiary, var(--text-secondary));
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sc-track-format {
+    flex-shrink: 0;
+    padding: 2px 7px;
+    font-family: var(--mono, monospace);
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    color: var(--text-tertiary, var(--text-secondary));
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+}
+
+.sc-list-empty {
+    padding: 4px 0 12px;
 }
 
 /* 子行：属于上面那一栏，整体右移 46px 并在左侧留一条竖线。 */
@@ -1087,6 +1829,13 @@ function metaText(speaker: XiaomiSpeaker): string {
     border-top: 1px solid var(--border);
 }
 
+.sc-foot code {
+    padding: 1px 5px;
+    font-size: 11px;
+    background: var(--bg);
+    border-radius: 4px;
+}
+
 .sc-actions {
     display: flex;
     justify-content: flex-end;
@@ -1108,6 +1857,10 @@ function metaText(speaker: XiaomiSpeaker): string {
         flex-direction: column;
         align-items: stretch;
         gap: 8px;
+    }
+
+    .sc-field-row {
+        flex-direction: column;
     }
 }
 </style>

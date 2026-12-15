@@ -55,6 +55,77 @@ export interface XiaomiState {
     lastSync: XiaomiSyncReport | null
     /** 听歌识别状态，随主状态一起下发。 */
     listening?: ListeningView
+    /** 当前播放队列（歌单点播）；没有时为 null。 */
+    queue?: QueueState | null
+    /** 服务端解析出的音箱推流地址（局域网地址，不跟随网页 / FRP 访问地址）。 */
+    streamBase?: string | null
+}
+
+/** 播放队列中的一首歌。 */
+export interface QueueTrackInfo {
+    guid: string
+    title: string
+    artist: string
+    album: string
+    durationMs: number
+    format: string
+}
+
+/** 小米音响当前的歌单播放队列。 */
+export interface QueueState {
+    active: boolean
+    playlistGuid: string
+    playlistName: string
+    deviceId: string
+    index: number
+    total: number
+    tracks: QueueTrackInfo[]
+}
+
+/** 飞牛音乐里的一个歌单。 */
+export interface FnPlaylistInfo {
+    guid: string
+    name: string
+    trackCount: number
+}
+
+export interface FnPlaylistsResult {
+    ok: boolean
+    message: string
+    total: number
+    playlists: FnPlaylistInfo[]
+}
+
+export async function fetchXiaomiPlaylists(): Promise<FnPlaylistsResult> {
+    return webRequest<FnPlaylistsResult>('/api/plugins/xiaomi/playlists')
+}
+
+export async function fetchXiaomiQueue(): Promise<QueueState | null> {
+    const data = await webRequest<{ queue: QueueState | null }>('/api/plugins/xiaomi/queue')
+    return data.queue ?? null
+}
+
+export interface PlaylistPlayResult {
+    ok: boolean
+    message: string
+    report: PlayReport | null
+    queue: QueueState | null
+}
+
+export async function playPlaylist(playlistGuid: string, deviceId?: string): Promise<PlaylistPlayResult> {
+    return webRequest<PlaylistPlayResult>('/api/plugins/xiaomi/playlist', {
+        method: 'POST',
+        body: JSON.stringify({ playlistGuid, deviceId: deviceId ?? '' }),
+    })
+}
+
+export type QueueAction = 'next' | 'previous' | 'stop'
+
+export async function controlQueue(action: QueueAction, deviceId?: string): Promise<PlaylistPlayResult> {
+    return webRequest<PlaylistPlayResult>('/api/plugins/xiaomi/queue/control', {
+        method: 'POST',
+        body: JSON.stringify({ action, deviceId: deviceId ?? '' }),
+    })
 }
 
 export async function fetchXiaomi(): Promise<XiaomiState> {
@@ -144,7 +215,7 @@ export interface ListeningState {
 
 /** 一句口令被识别成的意图。 */
 export interface HeardIntent {
-    kind: 'song' | 'artist' | 'random' | 'control' | 'none'
+    kind: 'song' | 'artist' | 'random' | 'playlist' | 'control' | 'none'
     title?: string
     artist?: string
     control?: string
@@ -201,6 +272,31 @@ export interface ListeningView {
     settings: ListeningSettings
     state: ListeningState
     records: HeardRecord[]
+}
+
+/** 飞牛音乐曲库中的一首歌，供小米音响面板的「曲库」页展示。 */
+export interface FnTrackInfo {
+    guid: string
+    title: string
+    artist: string
+    album: string
+    durationMs: number
+    format: string
+}
+
+export interface FnTracksResult {
+    ok: boolean
+    message: string
+    /** 当前筛选条件下的匹配总数（服务端可能只返回前 limit 首）。 */
+    total: number
+    tracks: FnTrackInfo[]
+}
+
+/** 读取飞牛音乐曲库曲目；`keyword` 为空返回全部（最多前 500 首）。 */
+export async function fetchXiaomiTracks(keyword = ''): Promise<FnTracksResult> {
+    const params = new URLSearchParams({ limit: '500' })
+    if (keyword.trim()) params.set('q', keyword.trim())
+    return webRequest<FnTracksResult>(`/api/plugins/xiaomi/tracks?${params.toString()}`)
 }
 
 export async function fetchListening(): Promise<ListeningView> {

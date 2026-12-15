@@ -577,7 +577,11 @@ pub async fn handle(
         (Method::GET, "/api/plugins") => plugin_summary(&runtime),
         (Method::PUT, "/api/plugins/fnmusic") => match read_json(request).await {
             Ok(value) => match runtime.plugins.fnmusic().apply(&value) {
-                Ok(_) => plugin_summary(&runtime),
+                Ok(_) => {
+                    // 账号或地址可能变了，小米点歌的飞牛曲目缓存一并失效。
+                    runtime.plugins.xiaomi().invalidate_music_cache();
+                    plugin_summary(&runtime)
+                }
                 Err(error) => error_response(StatusCode::BAD_REQUEST, error),
             },
             Err(error) => error_response(StatusCode::BAD_REQUEST, error),
@@ -656,7 +660,7 @@ pub async fn handle(
         (Method::POST, "/api/plugins/xiaomi/sync") => {
             json_response(StatusCode::OK, runtime.plugins.xiaomi().sync().await)
         }
-        // 音箱来拉流：令牌一次性、带有效期，路径里没有任何文件名。
+        // 音箱来拉流：令牌一次性、带有效期，路径里没有任何文件名；音频从飞牛音乐代理过来。
         (Method::GET, path) if path.starts_with("/api/plugins/xiaomi/stream/") => {
             let token = path.trim_start_matches("/api/plugins/xiaomi/stream/");
             match runtime.plugins.xiaomi().stream_token(token) {
@@ -665,83 +669,293 @@ pub async fn handle(
                     if entry.mark_fetched() {
                         log::info!("[插件] 音箱来取流：{}", entry.name);
                     }
-                    match std::fs::read(&entry.path) {
-                        Err(_) => error_response(StatusCode::NOT_FOUND, "音频文件已不存在"),
-                        Ok(bytes) => {
-                            let total = bytes.len() as u64;
-                            let range = request
-                                .headers()
-                                .get(hyper::header::RANGE)
-                                .and_then(|value| value.to_str().ok());
-                            let content_type = crate::plugins::xiaomi::stream::content_type(&entry.name);
-                            match range.and_then(|header| {
-                                crate::plugins::xiaomi::stream::parse_range(header, total)
-                            }) {
-                                Some((start, end)) => {
-                                    let slice = bytes[start as usize..=end as usize].to_vec();
-                                    Response::builder()
-                                        .status(StatusCode::PARTIAL_CONTENT)
-                                        .header("content-type", content_type)
-                                        .header("accept-ranges", "bytes")
-                                        .header(
-                                            "content-range",
-                                            format!("bytes {start}-{end}/{total}"),
-                                        )
-                                        .header("content-length", (end - start + 1).to_string())
-                                        .body(Full::new(Bytes::from(slice)).boxed_unsync())
-                                        .expect("取流响应头固定有效")
+                    let range = request
+                        .headers()
+                        .get(hyper::header::RANGE)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_string);
+                    match runtime
+                        .plugins
+                        .xiaomi()
+                        .open_fn_stream(&entry.guid, range.as_deref())
+                        .await
+                    {
+                        Err(error) => {
+                            log::warn!("[插件] 飞牛取流失败（{}）：{error}", entry.name);
+                            error_response(
+                                StatusCode::BAD_GATEWAY,
+                                format!("飞牛音乐取流失败：{error}"),
+                            )
+                        }
+                        Ok(upstream) => {
+                            let status = StatusCode::from_u16(upstream.status().as_u16())
+                                .unwrap_or(StatusCode::OK);
+                            let upstream_headers = upstream.headers().clone();
+                            let mut builder = Response::builder().status(status);
+                            for name in [
+                                "content-type",
+                                "content-length",
+                                "content-range",
+                                "accept-ranges",
+                                "etag",
+                                "last-modified",
+                                "cache-control",
+                            ] {
+                                if let Some(value) = upstream_headers.get(name) {
+                                    builder = builder.header(name, value.clone());
                                 }
-                                None => Response::builder()
-                                    .status(StatusCode::OK)
-                                    .header("content-type", content_type)
-                                    .header("accept-ranges", "bytes")
-                                    .header("content-length", total.to_string())
-                                    .body(Full::new(Bytes::from(bytes)).boxed_unsync())
-                                    .expect("取流响应头固定有效"),
+                            }
+                            if upstream_headers.get("content-type").is_none() {
+                                builder = builder.header(
+                                    "content-type",
+                                    crate::plugins::xiaomi::stream::content_type(&entry.name),
+                                );
+                            }
+                            let body_stream = futures_util::stream::unfold(
+                                upstream,
+                                |mut response| async move {
+                                    match response.chunk().await {
+                                        Ok(Some(chunk)) => Some((
+                                            Ok::<Frame<Bytes>, Infallible>(Frame::data(chunk)),
+                                            response,
+                                        )),
+                                        Ok(None) => None,
+                                        Err(error) => {
+                                            log::warn!("[插件] 飞牛取流转发中断：{error}");
+                                            None
+                                        }
+                                    }
+                                },
+                            );
+                            match builder.body(StreamBody::new(body_stream).boxed_unsync()) {
+                                Ok(response) => response,
+                                Err(error) => error_response(
+                                    StatusCode::BAD_GATEWAY,
+                                    format!("构造取流响应失败：{error}"),
+                                ),
                             }
                         }
                     }
                 }
             }
         }
-        // 手动点歌：地址取请求的 Host，正是浏览器能访问到的那一个。
-        (Method::POST, "/api/plugins/xiaomi/play") => {
-            let host = request
-                .headers()
-                .get(hyper::header::HOST)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-                .to_string();
-            match read_json(request).await {
-                Ok(value) => {
-                    let keyword = value
-                        .get("keyword")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let device = value
-                        .get("deviceId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let xiaomi = runtime.plugins.xiaomi();
-                    let device = if device.is_empty() {
-                        xiaomi.first_takeover_device().unwrap_or_default()
-                    } else {
-                        device
-                    };
-                    if device.is_empty() {
-                        error_response(StatusCode::BAD_REQUEST, "没有处于「接管」状态的音箱")
-                    } else if host.is_empty() {
-                        error_response(StatusCode::BAD_REQUEST, "拿不到服务地址，请从局域网地址访问")
-                    } else {
-                        let base = format!("http://{host}");
-                        xiaomi.set_stream_base(&base);
-                        let report = xiaomi.play_and_record(&device, &keyword, &base).await;
-                        json_response(StatusCode::OK, json!(report))
+        // 飞牛音乐歌单列表：曲库页展示与点播入口。
+        (Method::GET, "/api/plugins/xiaomi/playlists") => {
+            match runtime.plugins.xiaomi().fn_playlists_view().await {
+                Ok(playlists) => json_response(
+                    StatusCode::OK,
+                    json!({
+                        "ok": true,
+                        "message": "",
+                        "total": playlists.len(),
+                        "playlists": playlists,
+                    }),
+                ),
+                Err(error) => json_response(
+                    StatusCode::OK,
+                    json!({ "ok": false, "message": error, "total": 0, "playlists": [] }),
+                ),
+            }
+        }
+        // 点播歌单：拉取歌单曲目建立播放队列，从第一首开始推流。
+        (Method::POST, "/api/plugins/xiaomi/playlist") => match read_json(request).await {
+            Ok(value) => {
+                let guid = value
+                    .get("playlistGuid")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let requested = value
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let xiaomi = runtime.plugins.xiaomi();
+                let device = if requested.is_empty() {
+                    xiaomi.first_takeover_device().unwrap_or_default()
+                } else {
+                    requested
+                };
+                if guid.is_empty() {
+                    error_response(StatusCode::BAD_REQUEST, "缺少歌单 ID")
+                } else if device.is_empty() {
+                    error_response(StatusCode::BAD_REQUEST, "没有处于「接管」状态的音箱")
+                } else if xiaomi.stream_base().is_none() {
+                    error_response(
+                        StatusCode::BAD_REQUEST,
+                        "无法确定局域网推流地址，请为服务设置 HOTDOWNLOADER_STREAM_BASE=http://<本机局域网IP>:<端口>",
+                    )
+                } else {
+                    let hardware = xiaomi.hardware_of(&device);
+                    match xiaomi.play_playlist_guid(&device, &hardware, &guid).await {
+                        Ok(report) => json_response(
+                            StatusCode::OK,
+                            json!({
+                                "ok": report.ok,
+                                "message": report.message.clone(),
+                                "report": report,
+                                "queue": xiaomi.queue_view_json(),
+                            }),
+                        ),
+                        Err(error) => json_response(
+                            StatusCode::OK,
+                            json!({
+                                "ok": false,
+                                "message": error,
+                                "report": Value::Null,
+                                "queue": xiaomi.queue_view_json(),
+                            }),
+                        ),
                     }
                 }
-                Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+            }
+            Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+        },
+        (Method::GET, "/api/plugins/xiaomi/queue") => {
+            let queue = runtime.plugins.xiaomi().queue_view_json();
+            json_response(StatusCode::OK, json!({ "queue": queue }))
+        }
+        // 队列控制：上一首 / 下一首 / 停止（面板按钮，与语音口令共用同一套队列）。
+        (Method::POST, "/api/plugins/xiaomi/queue/control") => match read_json(request).await {
+            Ok(value) => {
+                let action = value
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let requested = value
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let xiaomi = runtime.plugins.xiaomi();
+                let device = if requested.is_empty() {
+                    xiaomi.first_takeover_device().unwrap_or_default()
+                } else {
+                    requested
+                };
+                if device.is_empty() {
+                    error_response(StatusCode::BAD_REQUEST, "没有处于「接管」状态的音箱")
+                } else {
+                    let hardware = xiaomi.hardware_of(&device);
+                    match action.as_str() {
+                        "next" | "previous" => {
+                            let delta = if action == "next" { 1 } else { -1 };
+                            let payload = match xiaomi.step_queue(&device, &hardware, delta).await {
+                                None => json!({
+                                    "ok": false,
+                                    "message": "当前没有播放队列",
+                                    "report": Value::Null,
+                                    "queue": xiaomi.queue_view_json(),
+                                }),
+                                Some(Ok(report)) => json!({
+                                    "ok": report.ok,
+                                    "message": report.message.clone(),
+                                    "report": report,
+                                    "queue": xiaomi.queue_view_json(),
+                                }),
+                                Some(Err(error)) => json!({
+                                    "ok": false,
+                                    "message": error,
+                                    "report": Value::Null,
+                                    "queue": xiaomi.queue_view_json(),
+                                }),
+                            };
+                            json_response(StatusCode::OK, payload)
+                        }
+                        "stop" => match xiaomi.stop_playback(&device).await {
+                            Ok(()) => json_response(
+                                StatusCode::OK,
+                                json!({
+                                    "ok": true,
+                                    "message": "已停止播放",
+                                    "report": Value::Null,
+                                    "queue": xiaomi.queue_view_json(),
+                                }),
+                            ),
+                            Err(error) => json_response(
+                                StatusCode::OK,
+                                json!({
+                                    "ok": false,
+                                    "message": error,
+                                    "report": Value::Null,
+                                    "queue": xiaomi.queue_view_json(),
+                                }),
+                            ),
+                        },
+                        _ => error_response(StatusCode::BAD_REQUEST, "action 只支持 next / previous / stop"),
+                    }
+                }
+            }
+            Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+        },
+        // 手动点歌：推流地址由服务端按局域网地址确定，不取请求 Host（避免 FRP 绕行）。
+        (Method::POST, "/api/plugins/xiaomi/play") => match read_json(request).await {
+            Ok(value) => {
+                let keyword = value
+                    .get("keyword")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let device = value
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let xiaomi = runtime.plugins.xiaomi();
+                let device = if device.is_empty() {
+                    xiaomi.first_takeover_device().unwrap_or_default()
+                } else {
+                    device
+                };
+                if device.is_empty() {
+                    error_response(StatusCode::BAD_REQUEST, "没有处于「接管」状态的音箱")
+                } else if xiaomi.stream_base().is_none() {
+                    error_response(
+                        StatusCode::BAD_REQUEST,
+                        "无法确定局域网推流地址，请为服务设置 HOTDOWNLOADER_STREAM_BASE=http://<本机局域网IP>:<端口>",
+                    )
+                } else {
+                    let base = xiaomi.stream_base().unwrap_or_default();
+                    let report = xiaomi.play_and_record(&device, &keyword, &base).await;
+                    json_response(StatusCode::OK, json!(report))
+                }
+            }
+            Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+        },
+        (Method::GET, "/api/plugins/xiaomi/tracks") => {
+            let query = parse_query(request.uri().query().unwrap_or(""));
+            let keyword = query.get("q").cloned().unwrap_or_default();
+            let limit = query
+                .get("limit")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(200);
+            let xiaomi = runtime.plugins.xiaomi();
+            match xiaomi.fn_tracks_view(&keyword, limit).await {
+                Ok((total, tracks)) => {
+                    let items: Vec<Value> = tracks
+                        .iter()
+                        .map(|track| {
+                            json!({
+                                "guid": track.guid,
+                                "title": track.title,
+                                "artist": track.artist_text(),
+                                "album": track.album,
+                                "durationMs": track.duration_ms,
+                                "format": track.format,
+                            })
+                        })
+                        .collect();
+                    json_response(
+                        StatusCode::OK,
+                        json!({ "ok": true, "message": "", "total": total, "tracks": items }),
+                    )
+                }
+                Err(error) => json_response(
+                    StatusCode::OK,
+                    json!({ "ok": false, "message": error, "total": 0, "tracks": [] }),
+                ),
             }
         }
         (Method::GET, "/api/plugins/xiaomi/misses") => {

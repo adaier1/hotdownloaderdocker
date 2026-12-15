@@ -41,7 +41,7 @@ struct Pending {
 }
 
 pub struct PluginRuntime {
-    fnmusic: FnMusicStore,
+    fnmusic: Arc<FnMusicStore>,
     /// 小米音响：扫码登录、音箱列表与模式。
     xiaomi: Arc<XiaomiStore>,
     pending: Mutex<Option<Pending>>,
@@ -52,11 +52,12 @@ pub struct PluginRuntime {
 
 impl PluginRuntime {
     pub fn start(data_dir: &std::path::Path) -> Arc<Self> {
-        let xiaomi = XiaomiStore::load(data_dir);
+        let fnmusic = Arc::new(FnMusicStore::load(data_dir));
+        let xiaomi = XiaomiStore::load(data_dir, fnmusic.clone());
         // 已有关联账号时后台读一次音箱，不阻塞服务启动。
         xiaomi.warm_up();
         let runtime = Arc::new(Self {
-            fnmusic: FnMusicStore::load(data_dir),
+            fnmusic,
             xiaomi,
             pending: Mutex::new(None),
             last_periodic: Mutex::new(None),
@@ -176,6 +177,8 @@ impl PluginRuntime {
             trigger: trigger.label().to_string(),
         };
         self.fnmusic.record(report.clone());
+        // 飞牛曲库可能新增了歌曲，清掉小米点歌的曲目缓存，下次点歌重新拉取。
+        self.xiaomi.invalidate_music_cache();
         report
     }
 }

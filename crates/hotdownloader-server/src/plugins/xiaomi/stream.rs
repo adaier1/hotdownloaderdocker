@@ -1,10 +1,9 @@
-//! 取流：把曲库里的文件用一次性令牌暴露成一个 HTTP 地址，供音箱拉流。
+//! 取流令牌：把飞牛音乐里的一首歌用一次性令牌暴露成一个 HTTP 地址，供音箱拉流。
 //!
-//! 音箱只会记住 URL，所以地址里不能出现文件名或路径；令牌随机生成、有有效期、
-//! 只指向登记过的那一个文件。同时记录「有没有被取过」，接管流程靠这个判断音箱是否真的来了。
+//! 音箱只会记住 URL，所以地址里不能出现曲目 guid 或文件名；令牌随机生成、有有效期、
+//! 只指向登记过的那一首歌。同时记录「有没有被取过」，接管流程靠这个判断音箱是否真的来了。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,8 +15,9 @@ const MAX_TOKENS: usize = 128;
 
 #[derive(Debug)]
 pub struct StreamToken {
-    pub path: PathBuf,
-    /// 文件名，用于 Content-Disposition 与日志。
+    /// 飞牛音乐曲目 guid。
+    pub guid: String,
+    /// 展示名，用于日志与 MIME 兜底。
     pub name: String,
     pub created: u64,
     /// 第一次被拉取的时间（Unix 毫秒），0 表示还没人取过。
@@ -49,14 +49,14 @@ impl StreamHub {
         Self::default()
     }
 
-    /// 登记一个文件并返回令牌。
-    pub fn issue(&self, path: &Path, name: &str) -> Result<String, String> {
-        if !path.is_file() {
-            return Err(format!("文件不存在：{}", path.display()));
+    /// 登记一首飞牛曲目并返回令牌。
+    pub fn issue(&self, guid: &str, name: &str) -> Result<String, String> {
+        if guid.trim().is_empty() {
+            return Err("曲目 ID 为空，无法取流".to_string());
         }
         let token = random_token();
         let entry = Arc::new(StreamToken {
-            path: path.to_path_buf(),
+            guid: guid.to_string(),
             name: name.to_string(),
             created: now_millis(),
             fetched: AtomicU64::new(0),
@@ -145,7 +145,7 @@ fn getrandom(buffer: &mut [u8]) -> Result<(), ()> {
     }
 }
 
-/// 按扩展名给出 MIME。
+/// 上游没给 Content-Type 时按名字兜底。
 pub fn content_type(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
         "mp3" => "audio/mpeg",
@@ -159,47 +159,9 @@ pub fn content_type(name: &str) -> &'static str {
     }
 }
 
-/// 解析 `Range: bytes=start-end`。
-pub fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
-    let spec = header.trim().strip_prefix("bytes=")?;
-    // 只支持单段；多段没有设备会用到。
-    let spec = spec.split(',').next()?.trim();
-    let (start, end) = spec.split_once('-')?;
-    if start.is_empty() {
-        // bytes=-500 表示最后 500 字节
-        let length: u64 = end.parse().ok()?;
-        if length == 0 || total == 0 {
-            return None;
-        }
-        let start = total.saturating_sub(length);
-        return Some((start, total - 1));
-    }
-    let start: u64 = start.parse().ok()?;
-    let end: u64 = if end.is_empty() {
-        total.saturating_sub(1)
-    } else {
-        end.parse().ok()?
-    };
-    if start > end || start >= total {
-        return None;
-    }
-    Some((start, end.min(total.saturating_sub(1))))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn range_parsing_handles_common_forms() {
-        assert_eq!(parse_range("bytes=0-99", 1000), Some((0, 99)));
-        assert_eq!(parse_range("bytes=100-", 1000), Some((100, 999)));
-        assert_eq!(parse_range("bytes=-100", 1000), Some((900, 999)));
-        assert_eq!(parse_range("bytes=0-99999", 1000), Some((0, 999)));
-        assert_eq!(parse_range("bytes=2000-", 1000), None);
-        assert_eq!(parse_range("items=0-1", 1000), None);
-        assert_eq!(parse_range("bytes=abc-def", 1000), None);
-    }
 
     #[test]
     fn content_type_maps_audio_extensions() {
@@ -211,30 +173,24 @@ mod tests {
 
     #[test]
     fn tokens_are_unique_and_expire_lookup() {
-        let dir = std::env::temp_dir().join(format!("hd-stream-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("song.mp3");
-        std::fs::write(&file, b"fake").unwrap();
-
         let hub = StreamHub::new();
-        let first = hub.issue(&file, "song.mp3").unwrap();
-        let second = hub.issue(&file, "song.mp3").unwrap();
+        let first = hub.issue("guid-1", "song.mp3").unwrap();
+        let second = hub.issue("guid-2", "song.mp3").unwrap();
         assert_ne!(first, second, "每个令牌都该是新的");
         assert!(hub.get(&first).is_some());
         assert!(hub.get("nope").is_none());
 
         let token = hub.get(&first).unwrap();
+        assert_eq!(token.guid, "guid-1");
         assert!(!token.fetched());
         token.mark_fetched();
         assert!(token.fetched());
         assert!(hub.any_fetched());
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn missing_file_is_rejected() {
+    fn empty_guid_is_rejected() {
         let hub = StreamHub::new();
-        assert!(hub.issue(Path::new("C:/definitely/not/here.mp3"), "x").is_err());
+        assert!(hub.issue("", "x").is_err());
     }
 }

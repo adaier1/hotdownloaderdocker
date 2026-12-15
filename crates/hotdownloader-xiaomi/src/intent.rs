@@ -17,6 +17,8 @@ pub enum Kind {
     Artist,
     /// 「随便放点音乐」。
     Random,
+    /// 指定飞牛音乐里的一个歌单（`title` 是歌单关键词，可为空表示随机）。
+    Playlist,
     /// 暂停 / 继续 / 下一首 / 停止。
     Control,
     /// 不是点歌，交回小爱。
@@ -53,6 +55,13 @@ impl Intent {
             }
             Kind::Artist => format!("歌手 · {}", self.artist),
             Kind::Random => "随机播放".into(),
+            Kind::Playlist => {
+                if self.title.is_empty() {
+                    "歌单 · 随机".into()
+                } else {
+                    format!("歌单 · {}", self.title)
+                }
+            }
             Kind::Control => format!("控制 · {}", control_label(&self.control)),
             Kind::None => String::new(),
         }
@@ -71,7 +80,16 @@ impl Intent {
             }),
             Kind::Artist => Some(self.artist.clone()),
             Kind::Random => Some(String::new()),
-            Kind::Control | Kind::None => None,
+            Kind::Playlist | Kind::Control | Kind::None => None,
+        }
+    }
+
+    /// 歌单点播：返回歌单关键词（空串表示随机挑一个歌单）。
+    pub fn playlist_keyword(&self) -> Option<&str> {
+        if self.kind == Kind::Playlist {
+            Some(self.title.as_str())
+        } else {
+            None
         }
     }
 }
@@ -110,6 +128,10 @@ pub fn parse(query: &str) -> Intent {
     // 「放新闻」「播故事」这类不是音乐。
     if NON_MUSIC.iter().any(|word| rest.contains(word)) {
         return none();
+    }
+    // 「放来点古风歌单」「播放古风的歌单」：先认歌单，避免被后面「歌手 / 歌名」规则抢走。
+    if let Some(intent) = playlist_intent(&rest) {
+        return intent;
     }
     let body = trim_affixes(&rest);
     let random = Intent {
@@ -170,6 +192,42 @@ pub fn parse(query: &str) -> Intent {
         artist: String::new(),
         control: String::new(),
     }
+}
+
+/// 从动词后面的文本里识别歌单点播：识别不到歌单字样返回 None。
+fn playlist_intent(text: &str) -> Option<Intent> {
+    let mut body = text.trim().to_string();
+    loop {
+        let mut stripped = false;
+        for filler in ["一首", "一个", "一下", "一些", "一份", "首", "点"] {
+            if let Some(rest) = body.strip_prefix(filler) {
+                if !rest.is_empty() {
+                    body = rest.trim().to_string();
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    let (index, marker) = ["播放列表", "歌单"]
+        .iter()
+        .find_map(|marker| body.find(marker).map(|index| (index, *marker)))?;
+    let before = body[..index].trim().trim_end_matches('的').trim();
+    let after = body[index + marker.len()..]
+        .trim()
+        .trim_start_matches('的')
+        .trim();
+    let name = if !after.is_empty() { after } else { before };
+    let name = name.trim_end_matches('的').trim().to_string();
+    Some(Intent {
+        kind: Kind::Playlist,
+        title: name,
+        artist: String::new(),
+        control: String::new(),
+    })
 }
 
 /// 没有请求动词时的兜底：只处理两种明确说法。
@@ -504,6 +562,30 @@ mod tests {
         assert_eq!(parse("随便放一首歌").kind, Kind::Random);
         assert_eq!(parse("放点音乐").kind, Kind::Random);
         assert_eq!(parse("随机播放").kind, Kind::Random);
+    }
+
+    #[test]
+    fn playlist_requests() {
+        let intent = parse("播放来点古风歌单");
+        assert_eq!(intent.kind, Kind::Playlist);
+        assert_eq!(intent.title, "来点古风");
+        assert_eq!(intent.playlist_keyword(), Some("来点古风"));
+        assert_eq!(intent.play_keyword(), None);
+        assert_eq!(intent.label(), "歌单 · 来点古风");
+
+        let intent = parse("来点古风的歌单");
+        assert_eq!(intent.kind, Kind::Playlist);
+        assert_eq!(intent.title, "古风");
+
+        let intent = parse("播放歌单 随便来点");
+        assert_eq!(intent.kind, Kind::Playlist);
+        assert_eq!(intent.title, "随便来点");
+
+        let intent = parse("放歌单");
+        assert_eq!(intent.kind, Kind::Playlist);
+        assert_eq!(intent.title, "");
+        assert_eq!(intent.label(), "歌单 · 随机");
+        assert_eq!(intent.playlist_keyword(), Some(""));
     }
 
     #[test]

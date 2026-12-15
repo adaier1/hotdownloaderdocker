@@ -5,12 +5,12 @@
 //! LX06 这类型号在静音解除后会立刻断开旧流，所以音量只能在确认起播后再还。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hotdownloader_core::library::list_audio_files;
 use serde::Serialize;
-use serde_json::Value;
 
+use crate::plugins::fnmusic::FnTrack;
 use super::modes::SpeakerMode;
 use super::XiaomiStore;
 
@@ -53,53 +53,82 @@ pub struct PlayReport {
 }
 
 impl XiaomiStore {
-    /// 按关键词从曲库挑一首并在音箱上播放。
+    fn empty_play_report(started: Instant, message: String) -> PlayReport {
+        PlayReport {
+            ok: false,
+            message,
+            file: String::new(),
+            url: String::new(),
+            total_ms: started.elapsed().as_millis() as u64,
+            fetched: false,
+            steps: Vec::new(),
+        }
+    }
+
+    /// 按关键词从飞牛音乐曲库挑一首并在音箱上播放。
+    /// 单曲也走播放队列（队列里只有这一首），由同一个播放监控负责播完收尾。
     pub async fn play_keyword(
-        &self,
+        self: &Arc<Self>,
         device_id: &str,
         keyword: &str,
-        base: &str,
+        _base: &str,
         hardware: &str,
     ) -> PlayReport {
         let started = Instant::now();
-        let mut steps = Vec::new();
-
-        let Some(song) = self.pick_song(keyword) else {
-            return PlayReport {
-                ok: false,
-                message: if keyword.trim().is_empty() {
-                    "曲库是空的，先把歌下载到本地".into()
+        match self.resolve_fn_song(keyword).await {
+            Err(error) => Self::empty_play_report(started, error),
+            Ok(None) => Self::empty_play_report(
+                started,
+                if keyword.trim().is_empty() {
+                    "飞牛音乐曲库是空的，请先把歌加入飞牛音乐曲库".into()
                 } else {
-                    format!("曲库里没有匹配「{keyword}」的歌")
+                    format!("飞牛音乐曲库里没有匹配「{keyword}」的歌")
                 },
-                file: String::new(),
-                url: String::new(),
-                total_ms: started.elapsed().as_millis() as u64,
-                fetched: false,
-                steps,
-            };
+            ),
+            Ok(Some(song)) => match self.play_single_track(device_id, hardware, song).await {
+                Ok(report) => report,
+                Err(error) => Self::empty_play_report(started, error),
+            },
+        }
+    }
+
+    /// 已经选好飞牛曲目：签发取流令牌 → 拼出本服务地址 → 接管闭环。
+    pub(super) async fn play_fn_track(
+        &self,
+        device_id: &str,
+        song: &FnTrack,
+        base: &str,
+        hardware: &str,
+        started: Instant,
+        mut steps: Vec<PlayStep>,
+    ) -> PlayReport {
+        let name = song.display_name();
+        let token = match self.stream.issue(&song.guid, &name) {
+            Ok(token) => token,
+            Err(error) => {
+                steps.push(PlayStep {
+                    name: "选歌",
+                    ok: false,
+                    ms: started.elapsed().as_millis() as u64,
+                    detail: error.clone(),
+                });
+                return PlayReport {
+                    ok: false,
+                    message: error,
+                    file: name,
+                    url: String::new(),
+                    total_ms: started.elapsed().as_millis() as u64,
+                    fetched: false,
+                    steps,
+                };
+            }
         };
         steps.push(PlayStep {
             name: "选歌",
             ok: true,
             ms: started.elapsed().as_millis() as u64,
-            detail: song.name.clone(),
+            detail: name.clone(),
         });
-
-        let token = match self.stream.issue(&song.path, &song.name) {
-            Ok(token) => token,
-            Err(error) => {
-                return PlayReport {
-                    ok: false,
-                    message: error,
-                    file: song.name.clone(),
-                    url: String::new(),
-                    total_ms: started.elapsed().as_millis() as u64,
-                    fetched: false,
-                    steps,
-                }
-            }
-        };
         let url = format!("{}/api/plugins/xiaomi/stream/{token}", base.trim_end_matches('/'));
 
         let (ok, message) = self
@@ -113,7 +142,7 @@ impl XiaomiStore {
         PlayReport {
             ok,
             message,
-            file: song.name,
+            file: name,
             url,
             total_ms: started.elapsed().as_millis() as u64,
             fetched,
@@ -257,7 +286,7 @@ impl XiaomiStore {
     /// 我们推的是单曲（REPLACE_ALL），设备自己不存在"下一首"的队列，
     /// 所以「下一首」理解成「从曲库再挑一首」；「上一首」没有历史队列，直接忽略。
     pub(super) async fn apply_control(
-        &self,
+        self: &Arc<Self>,
         device_id: &str,
         hardware: &str,
         control: &str,
@@ -268,85 +297,35 @@ impl XiaomiStore {
         match control {
             "pause" => store.player_op(device_id, "pause").await.is_ok(),
             "resume" => store.player_op(device_id, "play").await.is_ok(),
-            "stop" => store.player_op(device_id, "stop").await.is_ok(),
-            "next" => self.auto_play(device_id, hardware, "").await == AutoPlay::Played,
+            "stop" => {
+                self.clear_queue(device_id);
+                store.player_op(device_id, "stop").await.is_ok()
+            }
+            "next" => match self.step_queue(device_id, hardware, 1).await {
+                // 没有歌单队列时保持旧行为：从飞牛曲库随机挑一首。
+                None => self.auto_play(device_id, hardware, "").await == AutoPlay::Played,
+                Some(Ok(report)) => report.ok,
+                Some(Err(error)) => {
+                    log::warn!("[插件] 下一首失败：{error}");
+                    false
+                }
+            },
+            "previous" => match self.step_queue(device_id, hardware, -1).await {
+                None => {
+                    log::info!("[插件] 没有播放队列时暂不支持上一首，已忽略");
+                    false
+                }
+                Some(Ok(report)) => report.ok,
+                Some(Err(error)) => {
+                    log::warn!("[插件] 上一首失败：{error}");
+                    false
+                }
+            },
             other => {
                 log::info!("[插件] 控制指令 {other} 暂不支持，已忽略");
                 false
             }
         }
-    }
-
-    /// 挑一首歌：优先查曲库索引（能读标签、容忍听错），索引不可用时回退到扫目录。
-    fn pick_song(&self, keyword: &str) -> Option<SongFile> {
-        let directory = self.download_dir()?;
-        // 每次点歌前轻量同步：文件没变就不重读标签，新下载的歌立刻可选。
-        let hit = self.with_library(|lib| {
-            if let Err(error) = lib.sync(Path::new(&directory)) {
-                log::warn!("[插件] 曲库同步失败：{error}");
-            }
-            lib.search(keyword)
-        });
-        if let Some(Some(song)) = hit {
-            log::info!("[插件] 曲库命中（{}）：{}", song.reason, song.name);
-            return Some(SongFile {
-                name: song.name,
-                path: song.path,
-            });
-        }
-        self.pick_song_by_scan(keyword)
-    }
-
-    /// 回退路径：直接扫目录按文件名匹配。
-    fn pick_song_by_scan(&self, keyword: &str) -> Option<SongFile> {
-        let directory = self.download_dir()?;
-        let files = list_audio_files(&directory).ok()?;
-        if files.is_empty() {
-            return None;
-        }
-        let needle = normalize_keyword(keyword);
-        if needle.is_empty() {
-            // 「随便放点」：按顺序取第一首，稳定可预期。
-            let file = &files[0];
-            return Some(SongFile {
-                name: file.name.clone(),
-                path: PathBuf::from(&file.path),
-            });
-        }
-        let hit = files
-            .iter()
-            .find(|file| normalize_keyword(&file.name).contains(&needle))
-            .or_else(|| {
-                // 拆词：歌名与歌手分别命中即可（「周杰伦 晴天」能对上「晴天 - 周杰伦」）
-                let parts: Vec<String> = needle
-                    .split(' ')
-                    .filter(|part| !part.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                if parts.len() < 2 {
-                    return None;
-                }
-                files.iter().find(|file| {
-                    let name = normalize_keyword(&file.name);
-                    parts.iter().all(|part| name.contains(part))
-                })
-            })?;
-        Some(SongFile {
-            name: hit.name.clone(),
-            path: PathBuf::from(&hit.path),
-        })
-    }
-
-    /// 下载目录来自设置文件，插件按需读取，避免和设置页的状态不一致。
-    pub(super) fn download_dir(&self) -> Option<String> {
-        let path = self.data_dir().join("settings.json");
-        let raw = std::fs::read_to_string(path).ok()?;
-        let value: Value = serde_json::from_str(&raw).ok()?;
-        value
-            .get("downloadDir")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
     }
 
     pub(super) fn data_dir(&self) -> PathBuf {
@@ -356,47 +335,58 @@ impl XiaomiStore {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// 记住一个可从局域网访问的服务地址，自动点歌时复用。
-    pub fn set_stream_base(&self, base: &str) {
-        let base = base.trim_end_matches('/').to_string();
-        if base.is_empty() {
-            return;
-        }
-        if let Ok(mut guard) = self.stream_base.write() {
-            *guard = Some(base.clone());
-        }
-        let _ = super::modes::update_xiaomi(&self.plugins_path, |section| {
-            section["streamBase"] = Value::String(base);
-        });
-    }
-
+    /// 当前推流地址：由服务启动时根据环境变量或本机局域网地址确定，不复用请求 Host。
     pub fn stream_base(&self) -> Option<String> {
         self.stream_base.read().ok().and_then(|value| value.clone())
     }
 
-    /// 语音触发的自动点歌：没有配置地址时只记一条日志，不阻断轮询。
+    /// 语音触发的自动点歌：从飞牛音乐曲库选曲并播放；没有配置地址时只记日志，不阻断轮询。
     pub(super) async fn auto_play(
-        &self,
+        self: &Arc<Self>,
         device_id: &str,
         hardware: &str,
         keyword: &str,
     ) -> AutoPlay {
-        let Some(base) = self.stream_base() else {
+        if self.stream_base().is_none() {
             log::warn!("[插件] 收到点歌请求，但还没记录服务地址；先在面板点一次播放");
             return AutoPlay::Failed;
+        }
+        let started = Instant::now();
+        let song = match self.resolve_fn_song(keyword).await {
+            Ok(Some(song)) => song,
+            Ok(None) => {
+                log::info!("[插件] 飞牛曲库没有匹配「{keyword}」，交给小爱处理");
+                let message = if keyword.trim().is_empty() {
+                    "飞牛音乐曲库是空的".to_string()
+                } else {
+                    format!("飞牛音乐曲库里没有匹配「{keyword}」的歌")
+                };
+                let report = Self::empty_play_report(started, message);
+                if let Ok(mut slot) = self.last_play.write() {
+                    *slot = Some(report);
+                }
+                return AutoPlay::Missed;
+            }
+            Err(error) => {
+                log::warn!("[插件] 飞牛音乐曲库不可用：{error}");
+                let report = Self::empty_play_report(started, error);
+                if let Ok(mut slot) = self.last_play.write() {
+                    *slot = Some(report);
+                }
+                return AutoPlay::Failed;
+            }
         };
-        let report = self.play_keyword(device_id, keyword, &base, hardware).await;
+        // 单曲同样建立单首队列，播完由队列监控自动停止；切歌则按曲库顺序换下一首。
+        let report = match self.play_single_track(device_id, hardware, song).await {
+            Ok(report) => report,
+            Err(error) => Self::empty_play_report(started, error),
+        };
         if let Ok(mut slot) = self.last_play.write() {
             *slot = Some(report.clone());
         }
         if report.ok {
             log::info!("[插件] 语音点歌成功：{}（{}ms）", report.file, report.total_ms);
-            return AutoPlay::Played;
-        }
-        // 没选到文件 = 曲库里没有，音箱我们根本没动过。
-        if report.file.is_empty() {
-            log::info!("[插件] 曲库没有匹配「{keyword}」，交给小爱处理");
-            AutoPlay::Missed
+            AutoPlay::Played
         } else {
             log::warn!("[插件] 语音点歌失败：{}", report.message);
             AutoPlay::Failed
@@ -420,19 +410,6 @@ async fn restore_volume(
         }
     }
     last
-}
-
-struct SongFile {
-    name: String,
-    path: PathBuf,
-}
-
-/// 去掉空格与常见分隔符，统一小写，便于文件名匹配。
-fn normalize_keyword(text: &str) -> String {
-    text.chars()
-        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '-' | '_' | '.' | '·' | '(' | ')' | '[' | ']'))
-        .collect::<String>()
-        .to_lowercase()
 }
 
 impl XiaomiStore {

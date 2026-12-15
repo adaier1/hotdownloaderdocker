@@ -13,7 +13,7 @@
 
         <div class="flow-graph">
             <svg class="flow-canvas" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMid meet" role="img"
-                :aria-label="`语音接管管线：${speakerName} 的对话记录，经本地曲库与接管链路，或被小爱自带直接播放。`">
+                :aria-label="`语音接管管线：${speakerName} 的对话记录，经飞牛音乐曲库与接管链路，或被小爱自带直接播放。`">
                 <!-- 主干：卡片 → 分叉点 -->
                 <path class="flow-link is-live" pathLength="1" :d="links.trunk" />
                 <!-- 上车道：本地曲库（本次由我们接管时才实线） -->
@@ -82,7 +82,7 @@
                     <rect :x="library.x" :y="library.y" :width="library.w" :height="library.h" rx="9"
                         class="flow-chip" />
                     <path class="flow-chip-icon" :d="folderPath" />
-                    <text :x="library.x + 32" :y="library.y + 25" class="flow-chip-text">本地曲库</text>
+                    <text :x="library.x + 32" :y="library.y + 25" class="flow-chip-text">飞牛曲库</text>
                     <text :x="library.x + library.w / 2" :y="library.y + library.h + 17"
                         class="flow-chip-hint is-center">已下载的音乐</text>
                 </g>
@@ -120,7 +120,7 @@
             </svg>
         </div>
 
-        <p class="flow-foot">实线为已接入，虚线为待接入：小爱自带这条路现在就能用，本地曲库的接管链路还没接。</p>
+        <p class="flow-foot">实线为本次实际走的链路，虚线为未使用；曲目来自飞牛音乐曲库。</p>
     </div>
 </template>
 
@@ -215,7 +215,7 @@ const subtitle = computed(() => {
     if (!props.linked) return '先关联小米账号，才有对话记录可读'
     if (!props.enabled) return '语音接管已关闭，不会读取对话'
     if (!props.record) return '正在等待音箱上的语音指令'
-    if (activeLane.value === 'library') return '本次由本地曲库接管播放'
+    if (activeLane.value === 'library') return '本次由飞牛曲库接管播放'
     if (activeLane.value === 'native') return '小爱已自行播放，走的是「小爱自带」这条路'
     return '仅语音回答，未触发播放'
 })
@@ -234,6 +234,7 @@ function intentLabel(intent: NonNullable<HeardRecord['intent']>): string {
     }
     if (intent.kind === 'artist') return `歌手 · ${intent.artist}`
     if (intent.kind === 'random') return '随机播放'
+    if (intent.kind === 'playlist') return `歌单 · ${intent.title || '随机'}`
     if (intent.kind === 'control') return `控制 · ${intent.control}`
     return ''
 }

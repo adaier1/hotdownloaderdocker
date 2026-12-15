@@ -5,8 +5,10 @@
 
 pub mod library;
 pub mod modes;
+pub mod music;
 pub mod play;
 pub mod poll;
+pub mod queue;
 pub mod stream;
 
 use std::collections::{HashMap, HashSet};
@@ -21,6 +23,7 @@ use hotdownloader_xiaomi::session::SessionStore;
 use hotdownloader_xiaomi::{Client, PollOutcome, QrLogin, Session, Speaker};
 use serde_json::{json, Value};
 
+use crate::plugins::fnmusic::FnMusicStore;
 use modes::{SpeakerMode, SpeakerRow};
 
 /// 二维码失效后再多等一会儿，覆盖「刚扫完就过期」的竞态。
@@ -91,8 +94,22 @@ pub struct XiaomiStore {
     started_at: u64,
     /// 已经由我们播过的记录键（deviceId|at|query），落盘保证重启后卡片不失忆。
     played_keys: RwLock<HashSet<String>>,
-    /// 曲库索引（SQLite）：标签与文件名都在里面，点歌不再猜文件名。
-    library: std::sync::Mutex<Option<library::Library>>,
+    /// 飞牛音乐曲库：小米音响点歌的唯一曲目来源（与飞牛音乐库插件共用账号配置）。
+    fnmusic: Arc<FnMusicStore>,
+    /// 飞牛音乐取流 / 拉列表用到的 music-token 缓存。
+    fn_tokens: tokio::sync::Mutex<Option<music::FnToken>>,
+    /// 飞牛音乐曲目列表缓存（短 TTL，扫描后主动失效）。
+    track_cache: std::sync::Mutex<Option<music::TrackCache>>,
+    /// 飞牛音乐歌单列表缓存（短 TTL）。
+    playlist_cache: std::sync::Mutex<Option<music::PlaylistCache>>,
+    /// 每台音箱的播放队列（歌单点播 / 自动下一首）。
+    queues: std::sync::Mutex<HashMap<String, queue::DeviceQueue>>,
+    /// 队列播放代号：每次切歌自增，旧监控任务据此退出。
+    play_seq: std::sync::atomic::AtomicU64,
+    /// 串行化切歌动作，避免自动下一首与手动切歌同时推流。
+    queue_gate: tokio::sync::Mutex<()>,
+    /// 缺歌台账（SQLite）：只记录没匹配到的歌，不再扫描本地下载目录。
+    misses_db: std::sync::Mutex<Option<library::Library>>,
 }
 
 /// 读出已播放记录键。
@@ -119,22 +136,81 @@ pub(super) fn played_key(device_id: &str, at: i64, query: &str) -> String {
     format!("{device_id}|{at}|{query}")
 }
 
-/// 读出上次记住的服务地址。
-fn load_stream_base(plugins_path: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(plugins_path).ok()?;
-    let root: Value = serde_json::from_str(&raw).ok()?;
-    root["xiaomi"]["streamBase"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+/// 规范化推流地址：留空 / 非 http(s) 视为无效；没写协议时补 `http://`。
+fn normalize_stream_base(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = reqwest::Url::parse(&with_scheme).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(with_scheme)
+}
+
+/// 从 `HOTDOWNLOADER_BIND`（例如 `0.0.0.0:8787`）取监听端口。
+fn bind_port_from(bind: Option<&str>) -> u16 {
+    bind.and_then(|value| value.rsplit(':').next())
+        .and_then(|port| port.trim().parse::<u16>().ok())
+        .unwrap_or(8787)
+}
+
+/// 自动识别本机局域网 IP：UDP connect 不发包，只让系统按默认路由选出口网卡。
+fn detect_lan_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    if ip.is_loopback() || ip.is_unspecified() {
+        None
+    } else {
+        Some(ip)
+    }
+}
+
+/// 小米音箱拉流地址：**不跟随浏览器 / 网页访问地址**，避免经过 FRP 等反向代理绕行。
+/// 优先用 `HOTDOWNLOADER_STREAM_BASE`（Docker / 自定义端口 / 多网卡建议显式配置），
+/// 否则自动探测本机默认网卡局域网 IP + 服务监听端口。
+fn resolve_stream_base() -> Option<String> {
+    if let Ok(raw) = std::env::var("HOTDOWNLOADER_STREAM_BASE") {
+        match normalize_stream_base(&raw) {
+            Some(base) => {
+                log::info!("[插件] 音箱推流地址（环境变量）：{base}");
+                return Some(base);
+            }
+            None if !raw.trim().is_empty() => {
+                log::warn!("[插件] HOTDOWNLOADER_STREAM_BASE 格式无效，已回退自动识别：{raw}");
+            }
+            None => {}
+        }
+    }
+    let port = bind_port_from(std::env::var("HOTDOWNLOADER_BIND").ok().as_deref());
+    match detect_lan_ip() {
+        Some(ip) => {
+            let base = format!("http://{ip}:{port}");
+            log::info!("[插件] 音箱推流地址（自动识别局域网）：{base}");
+            Some(base)
+        }
+        None => {
+            log::warn!(
+                "[插件] 未能自动识别局域网地址，音箱推流不可用；请设置 HOTDOWNLOADER_STREAM_BASE=http://<本机局域网IP>:<端口>"
+            );
+            None
+        }
+    }
 }
 
 impl XiaomiStore {
-    pub fn load(data_dir: &Path) -> Arc<Self> {
+    pub fn load(data_dir: &Path, fnmusic: Arc<FnMusicStore>) -> Arc<Self> {
         let plugins_path = data_dir.join("plugins.json");
         let modes = modes::read(&plugins_path);
         let polling = poll::load_polling(&plugins_path);
-        let stream_base = load_stream_base(&plugins_path);
+        let stream_base = resolve_stream_base();
         let played_keys = load_played_keys(&plugins_path);
         let session_path = data_dir.join("private").join("xiaomi.json");
         let (sessions, unavailable) = match Client::new() {
@@ -163,7 +239,14 @@ impl XiaomiStore {
             last_play: RwLock::new(None),
             started_at: hotdownloader_xiaomi::client::now_millis(),
             played_keys: RwLock::new(played_keys),
-            library: std::sync::Mutex::new(None),
+            fnmusic,
+            fn_tokens: tokio::sync::Mutex::new(None),
+            track_cache: std::sync::Mutex::new(None),
+            playlist_cache: std::sync::Mutex::new(None),
+            queues: std::sync::Mutex::new(HashMap::new()),
+            play_seq: std::sync::atomic::AtomicU64::new(0),
+            queue_gate: tokio::sync::Mutex::new(()),
+            misses_db: std::sync::Mutex::new(None),
         })
     }
 
@@ -207,6 +290,7 @@ impl XiaomiStore {
             "speakers": speakers,
             "lastSync": self.last_sync(),
             "listening": self.listening_view(),
+            "queue": self.queue_view_json(),
         })
     }
 
@@ -449,6 +533,9 @@ impl XiaomiStore {
     pub fn unlink(&self) -> Result<(), String> {
         self.cancel_qr();
         let result = self.store().and_then(|store| store.unlink());
+        if let Ok(mut queues) = self.queues.lock() {
+            queues.clear();
+        }
         if let Ok(mut rows) = self.speakers.write() {
             rows.clear();
         }
@@ -457,34 +544,12 @@ impl XiaomiStore {
 
     /// 播放一次并记下结果，供面板显示。
     pub async fn play_and_record(
-        &self,
+        self: &Arc<Self>,
         device_id: &str,
         keyword: &str,
         base: &str,
     ) -> play::PlayReport {
-        let hardware = self
-            .speakers
-            .read()
-            .ok()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|row| row.speaker.device_id == device_id)
-                    .map(|row| row.speaker.hardware.clone())
-            })
-            .unwrap_or_default();
-        let hardware = if hardware.is_empty() {
-            self.speakers
-                .read()
-                .ok()
-                .and_then(|rows| {
-                    rows.iter()
-                        .find(|row| row.speaker.device_id == device_id)
-                        .map(|row| row.speaker.model.clone())
-                })
-                .unwrap_or_default()
-        } else {
-            hardware
-        };
+        let hardware = self.hardware_of(device_id);
         let report = self.play_keyword(device_id, keyword, base, &hardware).await;
         if let Ok(mut slot) = self.last_play.write() {
             *slot = Some(report.clone());
@@ -492,19 +557,38 @@ impl XiaomiStore {
         report
     }
 
+    /// 音箱的硬件 / 型号名：优先 hardware，缺失时用 model。
+    pub fn hardware_of(&self, device_id: &str) -> String {
+        let (hardware, model) = self
+            .speakers
+            .read()
+            .ok()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row.speaker.device_id == device_id)
+                    .map(|row| (row.speaker.hardware.clone(), row.speaker.model.clone()))
+            })
+            .unwrap_or_default();
+        if hardware.is_empty() {
+            model
+        } else {
+            hardware
+        }
+    }
+
     /// 取流：按令牌拿到文件与是否被取过。
     pub fn stream_token(&self, token: &str) -> Option<std::sync::Arc<stream::StreamToken>> {
         self.stream.get(token)
     }
 
-    /// 借出曲库索引；首次调用时打开数据库。打不开就返回 None，调用方回退到扫目录。
-    pub(super) fn with_library<T>(&self, action: impl FnOnce(&library::Library) -> T) -> Option<T> {
-        let mut guard = self.library.lock().ok()?;
+    /// 借出缺歌台账；首次调用时打开数据库。只记缺歌，不再扫描本地目录。
+    pub(super) fn with_misses<T>(&self, action: impl FnOnce(&library::Library) -> T) -> Option<T> {
+        let mut guard = self.misses_db.lock().ok()?;
         if guard.is_none() {
             let path = self.data_dir().join("library.db");
             match library::Library::open(&path) {
                 Ok(value) => {
-                    log::info!("[插件] 曲库索引已打开：{}", path.display());
+                    log::info!("[插件] 缺歌台账已打开：{}", path.display());
                     // 每次启动清一次 30 天前的已补上记录，账本不至于无限长。
                     let removed = value.prune_misses(30);
                     if removed > 0 {
@@ -513,7 +597,7 @@ impl XiaomiStore {
                     *guard = Some(value);
                 }
                 Err(error) => {
-                    log::warn!("[插件] 曲库索引打开失败，回退到扫目录：{error}");
+                    log::warn!("[插件] 缺歌台账打开失败：{error}");
                     return None;
                 }
             }
@@ -521,41 +605,29 @@ impl XiaomiStore {
         guard.as_ref().map(action)
     }
 
-    /// 记一次缺歌（曲库没有这首）。
+    /// 记一次缺歌（飞牛曲库没有这首）。
     pub(super) fn record_miss(&self, keyword: &str, query: &str) {
-        let _ = self.with_library(|lib| lib.record_miss(keyword, query));
+        let _ = self.with_misses(|lib| lib.record_miss(keyword, query));
     }
 
-    /// 缺歌清单；`state` 为空表示全部。
+    /// 缺歌清单；`state` 为空表示全部。补歌结清在刷新飞牛曲库时完成。
     pub fn misses(&self, state: Option<&str>) -> Vec<library::Miss> {
-        self.with_library(|lib| {
-            // 先同步：刚下载的歌还没进索引，否则「补上了」永远结不清。
-            if let Some(dir) = self.download_dir() {
-                if let Err(error) = lib.sync(Path::new(&dir)) {
-                    log::warn!("[插件] 曲库同步失败：{error}");
-                }
-            }
-            let settled = lib.settle_misses();
-            if settled > 0 {
-                log::info!("[插件] 缺歌已入库 {settled} 条");
-            }
-            lib.misses(state)
-        })
-        .unwrap_or_default()
+        self.with_misses(|lib| lib.misses(state)).unwrap_or_default()
     }
 
     /// 批量清理已补上的缺歌（默认 30 天）。返回删掉的条数。
     pub fn prune_misses(&self, days: i64) -> usize {
-        self.with_library(|lib| lib.prune_misses(days)).unwrap_or(0)
+        self.with_misses(|lib| lib.prune_misses(days)).unwrap_or(0)
     }
 
     /// 手动忽略一条缺歌。
     pub fn ignore_miss(&self, id: i64) -> bool {
-        self.with_library(|lib| lib.ignore_miss(id)).unwrap_or(false)
+        self.with_misses(|lib| lib.ignore_miss(id)).unwrap_or(false)
     }
 
-    /// 停止播放（手动，或语音识别到「停止」）。
+    /// 停止播放（手动，或语音识别到「停止」）；同时清空歌单队列。
     pub async fn stop_playback(&self, device_id: &str) -> Result<(), String> {
+        self.clear_queue(device_id);
         let Some(store) = self.sessions.as_ref() else {
             return Err("小米客户端不可用".into());
         };
@@ -588,5 +660,32 @@ impl XiaomiStore {
         }
         // 轮询是否真的读，由 settings.enabled 决定，这里只是把循环跑起来。
         self.start_poller();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_stream_base_from_env() {
+        assert_eq!(
+            normalize_stream_base(" 192.168.31.198:18087/ ").as_deref(),
+            Some("http://192.168.31.198:18087")
+        );
+        assert_eq!(
+            normalize_stream_base("https://music.example.com/").as_deref(),
+            Some("https://music.example.com")
+        );
+        assert!(normalize_stream_base("").is_none());
+        assert!(normalize_stream_base("ftp://nas:21").is_none());
+    }
+
+    #[test]
+    fn parses_bind_port_with_default() {
+        assert_eq!(bind_port_from(None), 8787);
+        assert_eq!(bind_port_from(Some("0.0.0.0:18087")), 18087);
+        assert_eq!(bind_port_from(Some("[::]:8787")), 8787);
+        assert_eq!(bind_port_from(Some("bad")), 8787);
     }
 }

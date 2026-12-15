@@ -147,6 +147,53 @@ impl FnMusicLibrary {
     }
 }
 
+/// 飞牛音乐里的一首可播放曲目（点歌匹配与取流都只用这几个字段）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FnTrack {
+    pub guid: String,
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    /// 音频格式（mp3 / flac / m4a…），用于展示名与 MIME 兜底。
+    #[serde(default)]
+    pub format: String,
+}
+
+impl FnTrack {
+    pub fn artist_text(&self) -> String {
+        self.artists.join(" / ")
+    }
+
+    /// 展示与日志用名称，例如 `海阔天空 - Beyond.flac`。
+    pub fn display_name(&self) -> String {
+        let artist = self.artist_text();
+        let base = if artist.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{} - {}", self.title, artist)
+        };
+        if self.format.is_empty() {
+            base
+        } else {
+            format!("{base}.{}", self.format)
+        }
+    }
+}
+
+/// 飞牛音乐里的一个歌单（列表页与语音点歌用）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FnPlaylist {
+    pub guid: String,
+    pub name: String,
+    #[serde(default)]
+    pub track_count: u64,
+}
+
 /// 配置与最近一次扫描结果，持久化到 `data/plugins.json`。
 pub struct FnMusicStore {
     path: PathBuf,
@@ -450,6 +497,172 @@ impl FnMusicClient {
         check_code(&value, status, "扫描失败")?;
         Ok(value)
     }
+
+    /// 读取账号下全部曲目，点歌时在本地按歌名 / 歌手匹配（保留听错一字的容错）。
+    pub async fn list_tracks(&self, base: &str, token: &str) -> Result<Vec<FnTrack>, String> {
+        /// 分页大小；服务端可能返回更小的页，所以按 total 继续翻页。
+        const PAGE_SIZE: u64 = 200;
+        let mut tracks: Vec<FnTrack> = Vec::new();
+        let mut page = 1u64;
+        loop {
+            let url = format!("{base}/track/list?page={page}&size={PAGE_SIZE}");
+            let response = self
+                .http
+                .get(&url)
+                .header("Cookie", format!("music-token={token}"))
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|error| format!("请求曲库列表失败: {error}"))?;
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            let value = parse_response(&text, status, "读取飞牛曲库失败")?;
+            check_code(&value, status, "读取飞牛曲库失败")?;
+            let (batch, total) = parse_tracks(&value)?;
+            let batch_len = batch.len();
+            tracks.extend(batch);
+            if batch_len == 0 || tracks.len() as u64 >= total || page >= 1000 {
+                break;
+            }
+            page += 1;
+        }
+        Ok(tracks)
+    }
+
+    async fn get_json(&self, url: &str, token: &str, action: &str) -> Result<Value, String> {
+        let response = self
+            .http
+            .get(url)
+            .header("Cookie", format!("music-token={token}"))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|error| format!("{action}: 请求失败 {error}"))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let value = parse_response(&text, status, action)?;
+        check_code(&value, status, action)?;
+        Ok(value)
+    }
+
+    /// 读取账号下的全部歌单；列表接口不带曲目数时再用批量详情补齐。
+    pub async fn list_playlists(
+        &self,
+        base: &str,
+        token: &str,
+    ) -> Result<Vec<FnPlaylist>, String> {
+        const PAGE_SIZE: u64 = 200;
+        let mut playlists: Vec<FnPlaylist> = Vec::new();
+        let mut page = 1u64;
+        loop {
+            let url = format!("{base}/playlist/list?page={page}&size={PAGE_SIZE}");
+            let value = self.get_json(&url, token, "读取飞牛歌单失败").await?;
+            let data = &value["data"];
+            let list = data["list"].as_array().cloned().unwrap_or_default();
+            let total = data["total"].as_u64().unwrap_or(list.len() as u64);
+            let batch_len = list.len();
+            for item in &list {
+                let Some(guid) = item["guid"].as_str().filter(|guid| !guid.is_empty()) else {
+                    continue;
+                };
+                playlists.push(FnPlaylist {
+                    guid: guid.to_string(),
+                    name: item["name"].as_str().unwrap_or("").to_string(),
+                    track_count: item["trackCount"].as_u64().unwrap_or(0),
+                });
+            }
+            if batch_len == 0 || playlists.len() as u64 >= total || page >= 100 {
+                break;
+            }
+            page += 1;
+        }
+        if !playlists.is_empty() && playlists.iter().all(|item| item.track_count == 0) {
+            let guids = playlists
+                .iter()
+                .map(|item| item.guid.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let url = format!("{base}/playlist/batch-detail?guids={guids}");
+            if let Ok(value) = self.get_json(&url, token, "读取飞牛歌单详情失败").await {
+                if let Some(list) = value["data"]["list"].as_array() {
+                    for item in list {
+                        let Some(guid) = item["guid"].as_str() else { continue };
+                        let Some(count) = item["trackCount"].as_u64() else { continue };
+                        if let Some(playlist) = playlists.iter_mut().find(|p| p.guid == guid) {
+                            playlist.track_count = count;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(playlists)
+    }
+
+    /// 读取一个歌单里的全部曲目，保持歌单里的顺序。
+    pub async fn playlist_tracks(
+        &self,
+        base: &str,
+        token: &str,
+        playlist_guid: &str,
+    ) -> Result<Vec<FnTrack>, String> {
+        const PAGE_SIZE: u64 = 200;
+        let mut tracks: Vec<FnTrack> = Vec::new();
+        let mut page = 1u64;
+        loop {
+            let url = format!(
+                "{base}/track/playlist-detail/list?playlistGUID={playlist_guid}&page={page}&size={PAGE_SIZE}"
+            );
+            let value = self.get_json(&url, token, "读取歌单曲目失败").await?;
+            let (batch, total) = parse_tracks(&value)?;
+            let batch_len = batch.len();
+            tracks.extend(batch);
+            if batch_len == 0 || tracks.len() as u64 >= total || page >= 100 {
+                break;
+            }
+            page += 1;
+        }
+        Ok(tracks)
+    }
+
+    /// 打开一首歌的音频流；透传 `Range`，响应体由调用方流式转发给音箱。
+    pub async fn stream_track(
+        &self,
+        base: &str,
+        token: &str,
+        guid: &str,
+        range: Option<&str>,
+    ) -> Result<reqwest::Response, String> {
+        let url = format!("{base}/track/stream?guid={guid}");
+        let mut request = self
+            .http
+            .get(url)
+            .header("Cookie", format!("music-token={token}"))
+            .header("Accept", "*/*");
+        if let Some(value) = range.map(str::trim).filter(|value| !value.is_empty()) {
+            request = request.header("Range", value);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| format!("连接飞牛取流失败: {error}"))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err("token 已过期".to_string());
+        }
+        let text = response.text().await.unwrap_or_default();
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            if let Err(error) = check_code(&value, status, "读取音频失败") {
+                return Err(error);
+            }
+        }
+        Err(format!(
+            "读取音频失败（HTTP {status}）：{}",
+            preview(&text)
+        ))
+    }
 }
 
 fn parse_libraries(value: &Value) -> Result<Vec<FnMusicLibrary>, String> {
@@ -467,6 +680,49 @@ fn parse_libraries(value: &Value) -> Result<Vec<FnMusicLibrary>, String> {
             })
         })
         .collect())
+}
+
+fn parse_tracks(value: &Value) -> Result<(Vec<FnTrack>, u64), String> {
+    let data = &value["data"];
+    let list = data["list"]
+        .as_array()
+        .ok_or_else(|| "曲目列表响应缺少 data.list".to_string())?;
+    let total = data["total"].as_u64().unwrap_or(list.len() as u64);
+    let tracks = list
+        .iter()
+        .filter_map(|item| {
+            let guid = item["guid"].as_str().filter(|guid| !guid.is_empty())?;
+            let title = item["title"].as_str().unwrap_or("").to_string();
+            let artists = item["artists"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|artist| artist["name"].as_str())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let album = item["album"]["name"].as_str().unwrap_or("").to_string();
+            let duration_ms = item["duration"].as_u64().unwrap_or(0);
+            let format = item["audioSpec"]["format"]
+                .as_str()
+                .filter(|format| !format.is_empty())
+                .or_else(|| item["audioSpec"]["codec"].as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            Some(FnTrack {
+                guid: guid.to_string(),
+                title,
+                artists,
+                album,
+                duration_ms,
+                format,
+            })
+        })
+        .collect();
+    Ok((tracks, total))
 }
 
 fn parse_response(text: &str, status: reqwest::StatusCode, action: &str) -> Result<Value, String> {
@@ -634,6 +890,33 @@ mod tests {
                 path: "/music".into(),
             }]
         );
+    }
+
+    #[test]
+    fn parse_tracks_reads_artist_album_and_format() {
+        let value = json!({
+            "code": 0,
+            "data": {
+                "total": 1,
+                "list": [{
+                    "guid": "track-1",
+                    "title": "海阔天空",
+                    "duration": 326005,
+                    "artists": [{ "name": "Beyond" }],
+                    "album": { "name": "乐与怒" },
+                    "audioSpec": { "format": "flac" }
+                }]
+            }
+        });
+        let (tracks, total) = parse_tracks(&value).unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].guid, "track-1");
+        assert_eq!(tracks[0].title, "海阔天空");
+        assert_eq!(tracks[0].artists, vec!["Beyond".to_string()]);
+        assert_eq!(tracks[0].album, "乐与怒");
+        assert_eq!(tracks[0].format, "flac");
+        assert_eq!(tracks[0].display_name(), "海阔天空 - Beyond.flac");
     }
 
     #[test]

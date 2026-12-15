@@ -549,6 +549,27 @@ impl XiaomiStore {
                 });
                 continue;
             }
+            // 歌单点播：按关键词找飞牛音乐歌单，建立队列并从第一首开始播放。
+            if let Some(playlist) = intent.playlist_keyword() {
+                let playlist = playlist.to_string();
+                let label = intent.label();
+                log::info!("[插件] 识别到 {label}，准备点播歌单");
+                let device = device_id.to_string();
+                let hardware = hardware.to_string();
+                let at = record.at;
+                let query = record.query.clone();
+                let this = std::sync::Arc::clone(self);
+                tokio::spawn(async move {
+                    match this.auto_play_playlist(&device, &hardware, &playlist).await {
+                        super::play::AutoPlay::Played => this.mark_played_by_us(&device, at, &query),
+                        super::play::AutoPlay::Missed => {
+                            this.mark_library_missed(&device, at, &query);
+                        }
+                        super::play::AutoPlay::Failed => {}
+                    }
+                });
+                continue;
+            }
             // 只有点歌 / 歌手 / 随机才有播放目标。
             let Some(keyword) = intent.play_keyword() else {
                 continue;
