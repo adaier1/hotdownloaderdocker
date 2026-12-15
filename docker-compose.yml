@@ -26,8 +26,10 @@
 #   DATA_PATH     数据目录（宿主机），默认 ./data
 #   DOWNLOAD_PATH 下载目录（宿主机），默认 ./downloads
 #   TZ            时区，默认 Asia/Shanghai
-#   HOTDOWNLOADER_STREAM_BASE 小米音箱拉流地址（如 http://192.168.31.198:18087）；
-#                 不跟随浏览器 / FRP 访问地址，容器内建议显式填写宿主机局域网 IP + WEB_PORT
+#   HOTDOWNLOADER_STREAM_BASE 小米音箱拉流地址，格式 http://<宿主机局域网IP>:<对外端口>；
+#                 端口取下方 ports 左侧的 WEB_PORT（不是容器内 8787），不跟随浏览器 / FRP 访问地址。
+#                 例：WEB_PORT=18087 → HOTDOWNLOADER_STREAM_BASE=http://192.168.31.198:18087
+#                 也可在项目根目录 .env 中写同名变量，由下方 environment 透传。
 # ============================================================
 
 services:
@@ -45,8 +47,10 @@ services:
       HOTDOWNLOADER_DATA_DIR: /data
       HOTDOWNLOADER_WEB_DIR: /app/dist
       HOTDOWNLOADER_DOWNLOAD_DIR: /downloads
-      # 小米音箱拉流地址：默认自动识别（容器里通常是容器 IP，局域网设备不可达）；
-      # 有 FRP / 端口映射时请显式填写宿主机局域网地址，例如 http://192.168.31.198:18087
+      # 小米音箱拉流地址：填「宿主机局域网 IP + ports 左侧端口（WEB_PORT）」，不要填容器内 8787；
+      # 例如 WEB_PORT=18087 时填 http://192.168.31.198:18087。留空会尝试自动识别，
+      # 但容器里识别到的是容器 IP，小爱音箱访问不到，Docker / 群晖部署建议显式填写。
+      # 可直接把地址写在这里替换 ${...}，或写在同目录 .env 中由这里透传。
       HOTDOWNLOADER_STREAM_BASE: ${HOTDOWNLOADER_STREAM_BASE:-}
       AUTH_USERNAME: ${AUTH_USERNAME:-}
       AUTH_PASSWORD: ${AUTH_PASSWORD:-}

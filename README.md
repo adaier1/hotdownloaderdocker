@@ -69,15 +69,29 @@ services:
     ports:
       - "8080:8787"
     environment:
-      HOTDOWNLOADER_BIND: "0.0.0.0:8787"
+      HOTDOWNLOADER_BIND: "0.0.0.0:8787"   # 容器内监听地址，固定 8787
       HOTDOWNLOADER_DATA_DIR: "/data"
       HOTDOWNLOADER_DOWNLOAD_DIR: "/downloads"
+      # 小米音箱拉流地址 = 宿主机局域网 IP + ports 左侧端口
+      HOTDOWNLOADER_STREAM_BASE: "http://192.168.31.198:8080"
       AUTH_USERNAME: "admin"
       AUTH_PASSWORD: "admin123"
       TZ: "Asia/Shanghai"
     volumes:
       - ./data:/data
       - ./downloads:/downloads
+```
+
+也可以把推流地址写进同目录的 `.env`，compose 中保持透传（仓库自带写法）：
+
+```dotenv
+WEB_PORT=8080
+HOTDOWNLOADER_STREAM_BASE=http://192.168.31.198:8080
+```
+
+```yaml
+environment:
+  HOTDOWNLOADER_STREAM_BASE: ${HOTDOWNLOADER_STREAM_BASE:-}
 ```
 
 ### 环境变量
@@ -90,9 +104,52 @@ services:
 | `HOTDOWNLOADER_DOWNLOAD_DIR`                | `/data/downloads`    | 音乐下载目录                    |
 | `AUTH_USERNAME` / `AUTH_PASSWORD`           | `admin` / `admin123` | 初始账号，仅 `auth.json` 不存在时生效 |
 | `HOTDOWNLOADER_TOKEN`                       | 空                    | 令牌认证（≥16 字符，与密码二选一）       |
-| `HOTDOWNLOADER_STREAM_BASE`                 | 空（自动识别）              | 小米音箱拉流地址，如 `http://192.168.31.198:18087`；不跟随浏览器 / FRP 访问地址，容器部署建议显式填写宿主机局域网 IP + 端口 |
+| `HOTDOWNLOADER_STREAM_BASE`                 | 空（自动识别）              | 小米音箱拉流地址，格式 `http://<宿主机局域网IP>:<对外端口>`，端口取 `ports` 左侧映射端口（不是容器内 `8787`）。可写在 compose `environment`，也可写在 `.env`；不跟随浏览器 / FRP 访问地址，容器 / 群晖 / 自定义端口建议显式配置（见下节） |
 | `QISHUI_SIGNER_URL` / `QISHUI_SIGNER_TOKEN` | 空                    | 汽水宿主机签名服务（见下节）            |
 | `RUST_LOG`                                  | `info`               | 日志级别                      |
+
+### 小米音箱推流地址（`HOTDOWNLOADER_STREAM_BASE`）
+
+服务端生成小爱音箱拉流地址时优先使用 `HOTDOWNLOADER_STREAM_BASE`；不设置时自动识别本机 / 容器网卡 IP + `HOTDOWNLOADER_BIND` 端口。容器 bridge 网络下自动识别到的是**容器 IP + 8787**，局域网里的小爱音箱访问不到，因此 Docker、群晖、自定义端口部署必须显式配置。
+
+**写法一：直接写在 compose 的 `environment`（适合群晖 / NAS 面板里的 compose 编辑框）**
+
+```yaml
+services:
+  hotdownloader:
+    image: ghcr.io/adaier1/hotdownloaderdocker:latest
+    ports:
+      - "9099:8787"
+    environment:
+      HOTDOWNLOADER_BIND: "0.0.0.0:8787"
+      HOTDOWNLOADER_DATA_DIR: "/data"
+      HOTDOWNLOADER_WEB_DIR: "/app/dist"
+      HOTDOWNLOADER_DOWNLOAD_DIR: "/downloads"
+      HOTDOWNLOADER_STREAM_BASE: "http://192.168.31.132:9099"
+```
+
+**写法二：写在同目录 `.env`（仓库自带 compose 通过 `${HOTDOWNLOADER_STREAM_BASE:-}` 透传）**
+
+```dotenv
+WEB_PORT=9099
+HOTDOWNLOADER_STREAM_BASE=http://192.168.31.132:9099
+```
+
+```yaml
+ports:
+  - "${WEB_PORT:-8080}:8787"
+environment:
+  HOTDOWNLOADER_STREAM_BASE: ${HOTDOWNLOADER_STREAM_BASE:-}
+```
+
+注意事项：
+
+- 地址用**宿主机局域网 IP + `ports` 左侧的对外端口**（与 `WEB_PORT` 保持一致，示例为 `9099`），不要填容器内端口 `8787`。
+- `HOTDOWNLOADER_BIND` 固定填 `0.0.0.0:8787`（容器内监听地址）；在 bridge 网络下填宿主机 IP 会导致服务无法监听。
+- 不要填 `127.0.0.1`、`localhost`、`host.docker.internal`（音箱无法访问），也不要填 FRP 公网域名，否则音箱取流会绕行 FRP 服务器；确实想走 FRP 时才填公网地址。
+- 路径类变量不要带前导空格（如 `" /data"` 会被当成相对路径）。
+- 修改后执行 `docker compose up -d` 重建容器生效；小米音响面板「曲库」页底部会显示当前实际推流地址，可用来确认。
+- `.env` 只留在部署机本地，不要提交到 git。
 
 ### 数据目录
 
@@ -142,7 +199,7 @@ services:
 4. **设置模式**：为每台音箱选择「不接入 / 观察 / 接管」。
 5. **先测一次**：在面板里手动点一首歌，确认能出声、音量能回到原值，再开启语音接管。
 
-> 音箱推流地址由服务端确定：优先 `HOTDOWNLOADER_STREAM_BASE`（Docker / 自定义端口 / 多网卡建议填 `http://<宿主机局域网IP>:<WEB_PORT>`），否则自动识别本机默认网卡 IP + 监听端口；**不会使用浏览器访问地址**，这样开了 FRP 穿透时音箱也是直连局域网取流，不绕行服务器。曲库页底部会显示当前实际推流地址。
+> 音箱推流地址由服务端确定：优先 `HOTDOWNLOADER_STREAM_BASE`（Docker / 自定义端口 / 多网卡建议填 `http://<宿主机局域网IP>:<对外端口>`），否则自动识别本机默认网卡 IP + 监听端口；**不会使用浏览器访问地址**，这样开了 FRP 穿透时音箱也是直连局域网取流，不绕行服务器。曲库页底部会显示当前实际推流地址。具体 compose / `.env` 写法见上方「小米音箱推流地址」小节。
 
 #### 三种模式
 
