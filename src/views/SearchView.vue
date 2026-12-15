@@ -43,10 +43,17 @@
             </div>
 
             <!-- 歌曲搜索结果列表 -->
-            <SearchResultList v-if="searchType === 'song' && songHasSearched && !songLoading" :songs="songSearchResults"
-                v-model:selectedIds="songSelectedIds" :has-more="songHasMore" :loading-more="songLoadingMore"
-                @download="onSingleDownload" @retry="handleSearch" @load-more="loadMoreSongs"
-                @click-artist="openRelatedArtist" @click-album="openSongAlbum" />
+            <template v-if="searchType === 'song'">
+                <n-alert v-if="songError" type="error" title="歌曲搜索失败" class="song-error">
+                    {{ songError }}
+                    <n-button @click="songSearchResults.length ? loadMoreSongs() : handleSearch()">重试</n-button>
+                </n-alert>
+                <SearchResultList
+                    v-if="songHasSearched && !songLoading && (!songError || songSearchResults.length)"
+                    :songs="songSearchResults" v-model:selectedIds="songSelectedIds" :has-more="songHasMore"
+                    :loading-more="songLoadingMore" @download="onSingleDownload" @retry="handleSearch"
+                    @load-more="loadMoreSongs" @click-artist="openRelatedArtist" @click-album="openSongAlbum" />
+            </template>
 
             <!-- 歌手搜索结果列表 -->
             <template v-else-if="searchType === 'artist'">
@@ -135,6 +142,7 @@ const {
     hasSearched: songHasSearched,
     hasMore: songHasMore,
     loadingMore: songLoadingMore,
+    error: songError,
     searchSongs: searchSongFunc,
     loadMoreSongs: loadMoreSongsFunc,
     reset: resetSongSearch,

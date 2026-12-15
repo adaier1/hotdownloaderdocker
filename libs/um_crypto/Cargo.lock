@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "umc_ncm"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "aes",
  "byteorder",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "umc_qmc"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "byteorder",
  "itertools 0.14.0",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "umc_utils"
-version = "0.1.12"
+version = "0.1.14"
 dependencies = [
  "base64",
  "md-5",

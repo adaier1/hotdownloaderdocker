@@ -22,7 +22,7 @@
                                 v-model:value="manualCookie"
                                 type="textarea"
                                 :autosize="{ minRows: 3, maxRows: 6 }"
-                                placeholder="粘贴网页版登录 Cookie，需包含 MUSIC_U"
+                                placeholder="在网页登录后粘贴请求标头里的完整 Cookie（可带 Cookie: 前缀），需包含 MUSIC_U"
                             />
                         </n-form-item>
                         <n-button type="primary" block @click="handleManualLogin" :loading="manualLoading">

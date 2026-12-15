@@ -131,6 +131,9 @@ const settingLabels: Partial<Record<keyof Settings, string>> = {
     safFolderName: 'Android 文件夹名称',
     writeMetadata: '写入元数据',
     downloadLrc: '下载歌词',
+    downloadLrcFormat: '歌词文件格式',
+    downloadLrcTranslation: '歌词文件翻译',
+    lyricRomanization: '歌词罗马音',
     duplicateStrategy: '重复文件处理',
     notifyOnComplete: '完成通知',
 }

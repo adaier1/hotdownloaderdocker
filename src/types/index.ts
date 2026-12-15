@@ -83,6 +83,9 @@ export interface Settings {
     safFolderName?: string
     writeMetadata: boolean
     downloadLrc: boolean
+    downloadLrcFormat: 'lrc' | 'elrc'
+    downloadLrcTranslation: boolean
+    lyricRomanization: boolean
     // 登录相关字段，可选，未登录时不设置
     loginUin?: string
     authst?: string
@@ -160,6 +163,7 @@ export interface PlaylistInfo {
 export interface PlaylistSongsResponse {
     playlist: PlaylistInfo
     songs: SongInfo[]
+    has_more?: boolean
 }
 
 // 单曲详情返回
@@ -300,6 +304,9 @@ export const DEFAULT_SETTINGS: Settings = {
     artistSeparator: '、',
     writeMetadata: false,
     downloadLrc: false,
+    downloadLrcFormat: 'lrc',
+    downloadLrcTranslation: false,
+    lyricRomanization: false,
     loginUin: '',
     authst: '',
     refreshToken: '',
@@ -357,6 +364,7 @@ export interface AlbumSearchResponse {
 export interface AlbumSongsResponse {
     album: AlbumInfo
     songs: SongInfo[]
+    has_more?: boolean
 }
 
 export interface ArtistInfo {

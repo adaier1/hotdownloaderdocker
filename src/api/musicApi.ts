@@ -79,10 +79,11 @@ export async function fetchSuggestions(platform: string, keyword: string): Promi
 }
 
 // 获取歌单
-export async function fetchPlaylistSongs(platform: string, input: string): Promise<PlaylistSongsResponse> {
+export async function fetchPlaylistSongs(platform: string, input: string, page?: number): Promise<PlaylistSongsResponse> {
     const parsed = await musicCall<PlaylistSongsResponse>('fetch_playlist_songs', 'playlists/fetch', {
         platform,
-        input
+        input,
+        page
     })
     // 为返回的歌曲补充平台信息
     parsed.songs = parsed.songs.map(s => ({
@@ -311,10 +312,11 @@ export async function searchAlbums(platform: string, keyword: string, page = 1, 
     })
 }
 
-export async function fetchAlbumSongs(platform: string, id: string): Promise<AlbumSongsResponse> {
+export async function fetchAlbumSongs(platform: string, id: string, page?: number): Promise<AlbumSongsResponse> {
     const result = await musicCall<AlbumSongsResponse>('fetch_album_songs', 'albums/fetch', {
         platform,
-        id
+        id,
+        page
     })
     result.songs = result.songs.map(song => ({
         ...song,

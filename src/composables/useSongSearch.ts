@@ -21,6 +21,8 @@ export function useSongSearch() {
     const hasMore = ref(false)
     // 是否正在加载更多
     const loadingMore = ref(false)
+    // 搜索或加载更多失败时的错误信息
+    const error = ref('')
     // 当前页码
     const currentPage = ref(1)
     // 每页数量
@@ -42,16 +44,18 @@ export function useSongSearch() {
         currentPage.value = 1
         hasMore.value = false
         loadingMore.value = false
+        error.value = ''
 
         try {
             const response = await musicApi.searchSongs(platform, term, currentPage.value, PAGE_SIZE)
             searchResults.value = response.songs
             hasMore.value = response.has_more
             addHistory?.(term)
-        } catch (error) {
-            console.error('搜索失败:', error)
+        } catch (e) {
+            console.error('搜索失败:', e)
             searchResults.value = []
             hasMore.value = false
+            error.value = e instanceof Error ? e.message : String(e)
         } finally {
             loading.value = false
         }
@@ -67,6 +71,7 @@ export function useSongSearch() {
 
         const nextPage = currentPage.value + 1
         loadingMore.value = true
+        error.value = ''
 
         try {
             const response = await musicApi.searchSongs(platform, keyword.trim(), nextPage, PAGE_SIZE)
@@ -79,8 +84,9 @@ export function useSongSearch() {
 
             currentPage.value = nextPage
             hasMore.value = response.has_more
-        } catch (error) {
-            console.error('加载更多失败:', error)
+        } catch (e) {
+            console.error('加载更多失败:', e)
+            error.value = e instanceof Error ? e.message : String(e)
         } finally {
             loadingMore.value = false
         }
@@ -97,6 +103,7 @@ export function useSongSearch() {
         currentPage.value = 1
         hasMore.value = false
         loadingMore.value = false
+        error.value = ''
     }
 
     return {
@@ -106,6 +113,7 @@ export function useSongSearch() {
         hasSearched,
         hasMore,
         loadingMore,
+        error,
         currentPage,
         searchSongs,
         loadMoreSongs,

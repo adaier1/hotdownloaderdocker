@@ -16,6 +16,9 @@ const SHARED_KEYS: SettingKey[] = [
     'artistSeparator',
     'writeMetadata',
     'downloadLrc',
+    'downloadLrcFormat',
+    'downloadLrcTranslation',
+    'lyricRomanization',
     'duplicateStrategy',
 ]
 const NATIVE_KEYS: SettingKey[] = [

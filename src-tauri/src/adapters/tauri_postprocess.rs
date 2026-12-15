@@ -55,30 +55,20 @@ impl DownloadPostprocessor for TauriDownloadPostprocessor {
                 }
             }
 
-            if config.download_lrc {
-                if let Some(lyric) = assets.lyric.as_ref() {
-                    if request.is_saf {
-                        if let Some(content) = lyric
-                            .lrc
-                            .as_deref()
-                            .filter(|content| !content.trim().is_empty())
-                        {
-                            if let Some(path) = write_saf_lrc_file(
-                                &self.app,
-                                content,
-                                request.audio_path,
-                                request.saf_folder_uri.map(str::to_string),
-                            )
-                            .await
-                            {
-                                paths.push(path);
-                            }
-                        }
-                    } else if let Some(path) = write_local_lrc(request.audio_path, lyric) {
+            if let Some(lyrics) = assets.sidecar_lyrics.as_deref() {
+                if request.is_saf {
+                    if let Some(path) = write_saf_lrc_file(
+                        &self.app,
+                        lyrics,
+                        request.audio_path,
+                        request.saf_folder_uri.map(str::to_string),
+                    )
+                    .await
+                    {
                         paths.push(path);
                     }
-                } else {
-                    log::info!("无普通歌词，跳过 LRC 文件创建");
+                } else if let Some(path) = write_local_lrc(request.audio_path, lyrics) {
+                    paths.push(path);
                 }
             }
             Ok(paths)
