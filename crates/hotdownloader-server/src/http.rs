@@ -604,6 +604,30 @@ pub async fn handle(
                 Err(error) => error_response(StatusCode::BAD_REQUEST, error),
             }
         }
+        (Method::POST, "/api/plugins/fnmusic/libraries") => {
+            // 与测试连接一致：优先用表单值登录，空 body 则用已保存配置。
+            let store = runtime.plugins.fnmusic();
+            let config = match read_optional_json(request).await {
+                Ok(value) if value.as_object().is_some_and(|map| !map.is_empty()) => {
+                    store.preview(&value)
+                }
+                Ok(_) => Ok(store.config()),
+                Err(error) => Err(error),
+            };
+            match config {
+                Ok(config) => match crate::plugins::fnmusic::list_library_options(&config).await {
+                    Ok(libraries) => json_response(
+                        StatusCode::OK,
+                        json!({ "ok": true, "libraries": libraries, "message": "" }),
+                    ),
+                    Err(error) => json_response(
+                        StatusCode::OK,
+                        json!({ "ok": false, "libraries": [], "message": error }),
+                    ),
+                },
+                Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+            }
+        }
         (Method::POST, "/api/plugins/fnmusic/scan") => {
             let report = runtime
                 .plugins

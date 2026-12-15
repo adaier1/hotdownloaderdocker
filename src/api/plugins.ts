@@ -1,6 +1,6 @@
 import { webRequest } from './webClient'
 
-export type ScanMode = 'immediate' | 'delay' | 'schedule'
+export type ScanMode = 'immediate' | 'delay'
 
 export interface FnMusicConfig {
     enabled: boolean
@@ -10,9 +10,28 @@ export interface FnMusicConfig {
     hasPassword: boolean
     scanMode: ScanMode
     delaySeconds: number
+    /** 独立的定时扫描开关。 */
+    scheduleEnabled: boolean
     intervalMinutes: number
+    /** 定时扫描多选的音乐库 guid；为空表示扫描全部音乐库。 */
+    scheduleLibraryGuids: string[]
     scanAll: boolean
+    /** 增量扫描指定的音乐库 guid；为空表示扫描全部音乐库。 */
+    libraryGuid: string
     scanOnDelete: boolean
+}
+
+/** 飞牛音乐中的一个音乐库文件夹。 */
+export interface FnMusicLibrary {
+    guid: string
+    name: string
+    path: string
+}
+
+export interface FnMusicLibrariesResult {
+    ok: boolean
+    libraries: FnMusicLibrary[]
+    message: string
 }
 
 export interface ScanReport {
@@ -54,8 +73,11 @@ export interface FnMusicPayload {
     password: string
     scanMode: ScanMode
     delaySeconds: number
+    scheduleEnabled: boolean
     intervalMinutes: number
+    scheduleLibraryGuids: string[]
     scanAll: boolean
+    libraryGuid: string
     scanOnDelete: boolean
 }
 
@@ -76,6 +98,15 @@ export async function testFnMusic(
     payload?: FnMusicPayload,
 ): Promise<{ ok: boolean; message: string }> {
     return webRequest<{ ok: boolean; message: string }>('/api/plugins/fnmusic/test', {
+        method: 'POST',
+        body: payload ? JSON.stringify(payload) : undefined,
+    })
+}
+
+export async function fetchFnMusicLibraries(
+    payload?: FnMusicPayload,
+): Promise<FnMusicLibrariesResult> {
+    return webRequest<FnMusicLibrariesResult>('/api/plugins/fnmusic/libraries', {
         method: 'POST',
         body: payload ? JSON.stringify(payload) : undefined,
     })

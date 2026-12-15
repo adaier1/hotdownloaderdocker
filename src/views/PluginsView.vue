@@ -96,6 +96,18 @@
                             <n-radio :value="true">全量扫描</n-radio>
                         </n-radio-group>
                     </n-form-item>
+                    <div class="form-inline library-row">
+                        <span class="form-label">扫描音乐库</span>
+                        <n-select v-model:value="form.libraryGuid" :options="libraryOptions"
+                            :loading="librariesLoading" placeholder="全部音乐库"
+                            style="flex: 1; min-width: 0" />
+                        <n-button quaternary size="small" :loading="librariesLoading"
+                            :disabled="!form.baseUrl.trim() || !form.username.trim()"
+                            @click="loadLibraries(true)">刷新</n-button>
+                    </div>
+                    <p class="form-hint">
+                        {{ librariesError || '默认扫描账号下全部音乐库；也可只选其中一个音乐库。' }}
+                    </p>
                 </div>
 
                 <div class="form-section">
@@ -103,7 +115,6 @@
                         <n-radio-group v-model:value="form.scanMode" class="mode-group">
                             <n-radio value="immediate">任务完成后立即扫描</n-radio>
                             <n-radio value="delay">完成后延迟扫描</n-radio>
-                            <n-radio value="schedule">只按固定间隔扫描</n-radio>
                         </n-radio-group>
                     </n-form-item>
 
@@ -112,11 +123,36 @@
                         <n-input-number v-model:value="form.delaySeconds" :min="1" :max="3600" size="small"
                             style="width: 130px" />
                     </div>
-                    <div v-else-if="form.scanMode === 'schedule'" class="form-inline">
-                        <span class="form-label">扫描间隔（分钟）</span>
-                        <n-input-number v-model:value="form.intervalMinutes" :min="1" :max="1440" size="small"
-                            style="width: 130px" />
+                </div>
+
+                <div class="form-section">
+                    <div class="form-row">
+                        <span class="form-label">定时扫描</span>
+                        <n-switch v-model:value="form.scheduleEnabled" />
                     </div>
+                    <p class="form-hint">独立开关：按固定间隔自动扫描，不影响上面的任务触发扫描。</p>
+
+                    <template v-if="form.scheduleEnabled">
+                        <div class="form-inline">
+                            <span class="form-label">扫描间隔（分钟）</span>
+                            <n-input-number v-model:value="form.intervalMinutes" :min="1" :max="1440"
+                                size="small" style="width: 130px" />
+                        </div>
+                        <div class="form-inline library-row">
+                            <span class="form-label">定时扫描音乐库</span>
+                            <n-select v-model:value="form.scheduleLibraryGuids" multiple filterable clearable
+                                :options="scheduleLibraryOptions" :loading="librariesLoading"
+                                :render-label="renderScheduleLibraryLabel" :show-checkmark="false"
+                                :max-tag-count="3" placeholder="不选则扫描全部音乐库"
+                                style="flex: 1; min-width: 0" />
+                            <n-button quaternary size="small" :loading="librariesLoading"
+                                :disabled="!form.baseUrl.trim() || !form.username.trim()"
+                                @click="loadLibraries(true)">刷新</n-button>
+                        </div>
+                        <p class="form-hint">
+                            {{ librariesError || '可多选，已选音乐库选项前会显示 ✓；不选则扫描全部音乐库。' }}
+                        </p>
+                    </template>
                 </div>
 
                 <div class="form-section">
@@ -147,7 +183,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, h, onMounted, reactive, ref } from 'vue'
 import {
     NButton,
     NForm,
@@ -157,17 +193,20 @@ import {
     NModal,
     NRadio,
     NRadioGroup,
+    NSelect,
     NSpin,
     NSwitch,
     useMessage,
 } from 'naive-ui'
 import SpeakerCenterPanel from '../components/plugins/SpeakerCenterPanel.vue'
 import {
+    fetchFnMusicLibraries,
     fetchPlugins,
     saveFnMusic,
     scanFnMusic,
     testFnMusic,
     type FnMusicConfig,
+    type FnMusicLibrary,
     type PluginInfo,
     type ScanMode,
 } from '../api/plugins'
@@ -182,6 +221,12 @@ const showXiaomi = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const busyId = ref<string | null>(null)
+const libraries = ref<FnMusicLibrary[]>([])
+const librariesLoading = ref(false)
+const librariesError = ref('')
+
+/** 下拉框里代表「全部音乐库」的哨兵值，提交时转回空字符串。 */
+const ALL_LIBRARIES = '__all__'
 
 const form = reactive({
     enabled: false,
@@ -191,12 +236,70 @@ const form = reactive({
     hasPassword: false,
     scanMode: 'delay' as ScanMode,
     delaySeconds: 30,
-    intervalMinutes: 30,
+    scheduleEnabled: false,
+    intervalMinutes: 720,
+    scheduleLibraryGuids: [] as string[],
     scanAll: false,
+    libraryGuid: ALL_LIBRARIES,
     scanOnDelete: true,
 })
 
 const pluginLast = computed(() => active.value?.last ?? null)
+
+function libraryLabel(library: FnMusicLibrary): string {
+    if (library.name) return library.name
+    // 列表未返回名称时只取路径最后一级，避免下拉里出现整段长路径。
+    const segment = library.path.replace(/\/+$/, '').split('/').pop()
+    return segment || library.guid
+}
+
+const libraryOptions = computed(() => {
+    const options = [
+        { label: '全部音乐库', value: ALL_LIBRARIES },
+        ...libraries.value.map((library) => ({
+            label: libraryLabel(library),
+            value: library.guid,
+        })),
+    ]
+    if (
+        form.libraryGuid &&
+        form.libraryGuid !== ALL_LIBRARIES &&
+        !options.some((option) => option.value === form.libraryGuid)
+    ) {
+        options.push({ label: '已保存的音乐库（未在当前列表中）', value: form.libraryGuid })
+    }
+    return options
+})
+
+const scheduleLibraryOptions = computed(() => {
+    const options = libraries.value.map((library) => ({
+        label: libraryLabel(library),
+        value: library.guid,
+    }))
+    for (const guid of form.scheduleLibraryGuids) {
+        if (!options.some((option) => option.value === guid)) {
+            options.push({ label: '已保存的音乐库（未在当前列表中）', value: guid })
+        }
+    }
+    return options
+})
+
+/** 多选下拉自定义选项：已勾选的音乐库在名称前显示 ✓。 */
+function renderScheduleLibraryLabel(option: any, selected: boolean) {
+    const label = typeof option.label === 'string' ? option.label : String(option.value ?? '')
+    return h('span', { style: 'display: inline-flex; align-items: center; gap: 8px;' }, [
+        h('span', {
+            style: {
+                width: '14px',
+                display: 'inline-flex',
+                justifyContent: 'center',
+                fontWeight: '700',
+                color: selected ? 'var(--primary-color, #18a058)' : 'transparent',
+            },
+        }, '✓'),
+        h('span', label),
+    ])
+}
 
 /** 每个插件使用自己的图标；未提供时回退到站点图标。 */
 function pluginIcon(id: string): string {
@@ -230,10 +333,15 @@ function openSettings(item: PluginInfo) {
     form.hasPassword = config.hasPassword
     form.scanMode = config.scanMode
     form.delaySeconds = config.delaySeconds
+    form.scheduleEnabled = config.scheduleEnabled
     form.intervalMinutes = config.intervalMinutes
+    form.scheduleLibraryGuids = [...config.scheduleLibraryGuids]
     form.scanAll = config.scanAll
+    form.libraryGuid = config.libraryGuid || ALL_LIBRARIES
     form.scanOnDelete = config.scanOnDelete
+    librariesError.value = ''
     showSettings.value = true
+    void loadLibraries(false)
 }
 
 function payload() {
@@ -244,9 +352,40 @@ function payload() {
         password: form.password,
         scanMode: form.scanMode,
         delaySeconds: form.delaySeconds,
+        scheduleEnabled: form.scheduleEnabled,
         intervalMinutes: form.intervalMinutes,
+        scheduleLibraryGuids: form.scheduleLibraryGuids,
         scanAll: form.scanAll,
+        libraryGuid: form.libraryGuid === ALL_LIBRARIES ? '' : form.libraryGuid,
         scanOnDelete: form.scanOnDelete,
+    }
+}
+
+/** 拉取飞牛音乐里的音乐库列表；手动点刷新时失败才弹提示。 */
+async function loadLibraries(notifyOnError: boolean) {
+    if (!form.baseUrl.trim() || !form.username.trim()) {
+        libraries.value = []
+        librariesError.value = '请先填写 NAS 地址和账号，再刷新音乐库列表。'
+        return
+    }
+    librariesLoading.value = true
+    librariesError.value = ''
+    try {
+        const result = await fetchFnMusicLibraries(payload())
+        if (result.ok) {
+            libraries.value = result.libraries
+            if (result.libraries.length === 0) librariesError.value = '账号下还没有音乐库。'
+        } else {
+            libraries.value = []
+            librariesError.value = result.message || '读取音乐库列表失败'
+            if (notifyOnError) message.error(librariesError.value)
+        }
+    } catch (error) {
+        libraries.value = []
+        librariesError.value = errorText(error)
+        if (notifyOnError) message.error(librariesError.value)
+    } finally {
+        librariesLoading.value = false
     }
 }
 

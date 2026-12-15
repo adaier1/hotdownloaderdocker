@@ -1,7 +1,7 @@
 //! 插件运行时。当前有两个插件：飞牛音乐曲库自动扫描、小米音响。
 //!
-//! 下载、上传、删除音乐后把触发写入内存队列，由后台任务按配置决定立即、
-//! 延迟还是只按固定间隔执行，避免连续操作把扫描请求打爆。
+//! 下载、上传、删除音乐后把触发写入内存队列，由后台任务按配置决定立即
+//! 或延迟执行；另有独立的定时扫描开关按固定间隔执行，避免连续操作把扫描请求打爆。
 
 pub mod fnmusic;
 pub mod xiaomi;
@@ -127,7 +127,7 @@ impl PluginRuntime {
 
         {
             let mut last = self.last_periodic.lock().unwrap();
-            if config.enabled && config.scan_mode == ScanMode::Schedule {
+            if config.enabled && config.schedule_enabled {
                 match *last {
                     None => *last = Some(now),
                     Some(fired)
@@ -155,7 +155,12 @@ impl PluginRuntime {
     async fn run_once(&self, trigger: Trigger) -> ScanReport {
         let config = self.fnmusic.config();
         let at = now_millis();
-        let (success, message) = match fnmusic::run_scan(&config).await {
+        let result = if trigger == Trigger::Schedule {
+            fnmusic::run_scheduled_scan(&config).await
+        } else {
+            fnmusic::run_scan(&config).await
+        };
+        let (success, message) = match result {
             Ok(message) => (true, message),
             Err(error) => (false, error),
         };

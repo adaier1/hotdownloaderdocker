@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-/// 触发方式：任务完成立即扫、延迟若干秒扫，或只按固定间隔扫。
+/// 任务完成后的触发方式：立即扫描或延迟若干秒扫描。
+/// 兼容旧配置保留 `Schedule`，加载时会迁移为独立的定时扫描开关。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ScanMode {
@@ -31,9 +32,16 @@ pub struct FnMusicConfig {
     pub password: String,
     pub scan_mode: ScanMode,
     pub delay_seconds: u64,
+    /// 独立定时扫描开关：按固定间隔自动扫描，与任务完成触发的扫描互不影响。
+    pub schedule_enabled: bool,
+    /// 定时扫描间隔（分钟）。
     pub interval_minutes: u64,
+    /// 定时扫描选中的音乐库 `guid` 列表；为空表示扫描全部音乐库。
+    pub schedule_library_guids: Vec<String>,
     /// `true` 走 `/shared-library/scan-all`，否则走增量 `/shared-library/scan`。
     pub scan_all: bool,
+    /// 增量扫描只扫指定音乐库（`guid`）；为空表示扫描账号下全部音乐库。
+    pub library_guid: String,
     pub scan_on_delete: bool,
 }
 
@@ -46,8 +54,11 @@ impl Default for FnMusicConfig {
             password: String::new(),
             scan_mode: ScanMode::Delay,
             delay_seconds: 30,
-            interval_minutes: 30,
+            schedule_enabled: false,
+            interval_minutes: 720,
+            schedule_library_guids: Vec::new(),
             scan_all: false,
+            library_guid: String::new(),
             scan_on_delete: true,
         }
     }
@@ -108,6 +119,34 @@ pub struct ScanReport {
     pub trigger: String,
 }
 
+/// 飞牛音乐中的一个音乐库文件夹（用于下拉选择）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FnMusicLibrary {
+    pub guid: String,
+    pub name: String,
+    pub path: String,
+}
+
+impl FnMusicLibrary {
+    /// 展示与提示用短名称：优先音乐库名称，缺失时退到路径最后一级，避免展示长路径。
+    pub fn display_label(&self) -> &str {
+        if !self.name.trim().is_empty() {
+            return self.name.trim();
+        }
+        let segment = self
+            .path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !segment.is_empty() {
+            return segment;
+        }
+        self.guid.as_str()
+    }
+}
+
 /// 配置与最近一次扫描结果，持久化到 `data/plugins.json`。
 pub struct FnMusicStore {
     path: PathBuf,
@@ -118,11 +157,24 @@ pub struct FnMusicStore {
 impl FnMusicStore {
     pub fn load(data_dir: &Path) -> Self {
         let path = data_dir.join("plugins.json");
-        let config = std::fs::read_to_string(&path)
+        let stored = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|root| serde_json::from_value::<FnMusicConfig>(root["fnmusic"].clone()).ok())
+            .map(|root| root["fnmusic"].clone());
+        let legacy_without_schedule = stored
+            .as_ref()
+            .is_some_and(|value| value.get("scheduleEnabled").is_none());
+        let mut config = stored
+            .and_then(|value| serde_json::from_value::<FnMusicConfig>(value).ok())
             .unwrap_or_default();
+        // 旧版「只按固定间隔扫描」迁移为独立的定时扫描开关。
+        if config.scan_mode == ScanMode::Schedule {
+            config.scan_mode = ScanMode::Delay;
+            config.schedule_enabled = true;
+        } else if legacy_without_schedule && config.interval_minutes == 30 {
+            // 早期保存的配置里没有独立定时扫描字段，间隔沿用旧默认 30 分钟，这里升到新默认 720。
+            config.interval_minutes = 720;
+        }
         Self {
             path,
             config: RwLock::new(config),
@@ -178,11 +230,27 @@ impl FnMusicStore {
         if let Some(value) = payload.get("delaySeconds").and_then(Value::as_u64) {
             next.delay_seconds = value;
         }
+        if let Some(value) = payload.get("scheduleEnabled").and_then(Value::as_bool) {
+            next.schedule_enabled = value;
+        }
         if let Some(value) = payload.get("intervalMinutes").and_then(Value::as_u64) {
             next.interval_minutes = value;
         }
+        if let Some(values) = payload.get("scheduleLibraryGuids").and_then(Value::as_array) {
+            let mut selected: Vec<String> = Vec::new();
+            for guid in values.iter().filter_map(Value::as_str) {
+                let guid = guid.trim();
+                if !guid.is_empty() && !selected.iter().any(|item| item == guid) {
+                    selected.push(guid.to_string());
+                }
+            }
+            next.schedule_library_guids = selected;
+        }
         if let Some(value) = payload.get("scanAll").and_then(Value::as_bool) {
             next.scan_all = value;
+        }
+        if let Some(value) = payload.get("libraryGuid").and_then(Value::as_str) {
+            next.library_guid = value.trim().to_string();
         }
         if let Some(value) = payload.get("scanOnDelete").and_then(Value::as_bool) {
             next.scan_on_delete = value;
@@ -215,8 +283,11 @@ impl FnMusicStore {
             "hasPassword": !config.password.is_empty(),
             "scanMode": config.scan_mode,
             "delaySeconds": config.delay_seconds,
+            "scheduleEnabled": config.schedule_enabled,
             "intervalMinutes": config.interval_minutes,
+            "scheduleLibraryGuids": config.schedule_library_guids,
             "scanAll": config.scan_all,
+            "libraryGuid": config.library_guid,
             "scanOnDelete": config.scan_on_delete,
         })
     }
@@ -276,64 +347,229 @@ impl FnMusicClient {
             .ok_or_else(|| "登录成功但响应缺少 userToken".to_string())
     }
 
-    /// 触发扫描；`all` 为真时走全量扫描。
-    pub async fn scan(&self, base: &str, token: &str, all: bool) -> Result<String, String> {
-        let path = if all {
-            "/shared-library/scan-all"
-        } else {
-            "/shared-library/scan"
-        };
+    /// 触发全量扫描：该接口没有业务请求体，不能发送 `{}`。
+    pub async fn scan_all(&self, base: &str, token: &str) -> Result<String, String> {
+        self.post_scan(base, token, "/shared-library/scan-all", None).await?;
+        Ok("已触发全量扫描".to_string())
+    }
+
+    /// 读取当前账号可访问的音乐库文件夹列表。
+    pub async fn list_libraries(
+        &self,
+        base: &str,
+        token: &str,
+    ) -> Result<Vec<FnMusicLibrary>, String> {
         let response = self
+            .http
+            .get(format!("{base}/shared-library/list"))
+            .header("Cookie", format!("music-token={token}"))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|error| format!("请求音乐库列表失败: {error}"))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let value = parse_response(&text, status, "读取音乐库列表失败")?;
+        check_code(&value, status, "读取音乐库列表失败")?;
+        parse_libraries(&value)
+    }
+
+    /// 逐个音乐库扫描：`/shared-library/scan` 需要指定音乐库 `guid`。
+    /// `library_guids` 为空时扫描全部音乐库，否则只扫描指定的那些。
+    /// `action` 只用于返回文案（如「增量扫描」「全量扫描」「定时扫描」）。
+    pub async fn scan_libraries(
+        &self,
+        base: &str,
+        token: &str,
+        library_guids: &[String],
+        action: &str,
+    ) -> Result<String, String> {
+        let libraries = self.list_libraries(base, token).await?;
+        if libraries.is_empty() {
+            return Err("没有可扫描的音乐文件夹，请先在飞牛音乐中添加音乐库".to_string());
+        }
+        let requested: Vec<&str> = library_guids
+            .iter()
+            .map(|guid| guid.trim())
+            .filter(|guid| !guid.is_empty())
+            .collect();
+        let targets: Vec<&FnMusicLibrary> = if requested.is_empty() {
+            libraries.iter().collect()
+        } else {
+            let mut found = Vec::new();
+            for guid in &requested {
+                match libraries.iter().find(|library| library.guid == *guid) {
+                    Some(library) => found.push(library),
+                    None => {
+                        return Err(
+                            "未找到所选音乐库，可能已在飞牛音乐中删除，请在插件设置中重新选择"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            found
+        };
+        for library in &targets {
+            let body = serde_json::to_string(&json!({ "guid": library.guid }))
+                .map_err(|error| error.to_string())?;
+            self.post_scan(base, token, "/shared-library/scan", Some(&body))
+                .await?;
+        }
+        if targets.len() == 1 {
+            let label = targets[0].display_label();
+            return Ok(format!("已触发{action}（{label}）"));
+        }
+        Ok(format!("已触发{action}（{} 个音乐库）", targets.len()))
+    }
+
+    async fn post_scan(
+        &self,
+        base: &str,
+        token: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut request = self
             .http
             .post(format!("{base}{path}"))
             .header("Cookie", format!("music-token={token}"))
-            .header("Accept", "application/json")
-            .header("Content-Type", "application/json")
-            .body("{}")
+            .header("Accept", "application/json");
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+        }
+        let response = request
             .send()
             .await
             .map_err(|error| format!("请求扫描接口失败: {error}"))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        let value: Value = serde_json::from_str(&text).map_err(|_| {
-            format!(
-                "扫描响应不是 JSON（HTTP {status}）: {}",
-                preview(&text)
-            )
-        })?;
-        let code = value["code"].as_i64().unwrap_or(-1);
-        if code != 0 {
-            let message = value["msg"].as_str().unwrap_or("");
-            if code == 120001 || status == reqwest::StatusCode::UNAUTHORIZED {
-                return Err("token 已过期".to_string());
-            }
-            return Err(format!("扫描失败（HTTP {status}，code={code}）：{message}"));
-        }
-        Ok(if all {
-            "已触发全量扫描".to_string()
-        } else {
-            "已触发增量扫描".to_string()
-        })
+        let value = parse_response(&text, status, "扫描失败")?;
+        check_code(&value, status, "扫描失败")?;
+        Ok(value)
     }
 }
 
-/// 登录后扫描；token 过期时重新登录再试一次。
+fn parse_libraries(value: &Value) -> Result<Vec<FnMusicLibrary>, String> {
+    let list = value["data"]["list"]
+        .as_array()
+        .ok_or_else(|| "音乐库列表响应缺少 data.list".to_string())?;
+    Ok(list
+        .iter()
+        .filter_map(|item| {
+            let guid = item["guid"].as_str().filter(|guid| !guid.is_empty())?;
+            Some(FnMusicLibrary {
+                guid: guid.to_string(),
+                name: item["name"].as_str().unwrap_or("").to_string(),
+                path: item["path"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect())
+}
+
+fn parse_response(text: &str, status: reqwest::StatusCode, action: &str) -> Result<Value, String> {
+    serde_json::from_str(text)
+        .map_err(|_| format!("{action}响应不是 JSON（HTTP {status}）: {}", preview(text)))
+}
+
+/// 统一校验业务码；未授权类错误统一转成 `token 已过期` 触发重登。
+fn check_code(value: &Value, status: reqwest::StatusCode, action: &str) -> Result<(), String> {
+    let code = value["code"].as_i64().unwrap_or(-1);
+    if code == 0 {
+        return Ok(());
+    }
+    if matches!(code, 120001 | 99999) || status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err("token 已过期".to_string());
+    }
+    let message = value["msg"].as_str().unwrap_or("");
+    let detail = if message.is_empty() || message.eq_ignore_ascii_case("unknown error") {
+        "服务端未返回具体原因，请确认该账号为管理员且飞牛音乐已启用音乐库"
+    } else {
+        message
+    };
+    Err(format!("{action}（HTTP {status}，code={code}）：{detail}"))
+}
+
+/// 登录后执行扫描；token 过期时重新登录再试一次。
 pub async fn run_scan(config: &FnMusicConfig) -> Result<String, String> {
     let base = api_base(&config.base_url)?;
     let client = FnMusicClient::new()?;
     let token = client
         .login(&base, &config.username, &config.password)
         .await?;
-    match client.scan(&base, &token, config.scan_all).await {
+    match scan_with_token(&client, &base, &token, config).await {
         Ok(message) => Ok(message),
         Err(error) if error.contains("token 已过期") => {
             let token = client
                 .login(&base, &config.username, &config.password)
                 .await?;
-            client.scan(&base, &token, config.scan_all).await
+            scan_with_token(&client, &base, &token, config).await
         }
         Err(error) => Err(error),
     }
+}
+
+async fn scan_with_token(
+    client: &FnMusicClient,
+    base: &str,
+    token: &str,
+    config: &FnMusicConfig,
+) -> Result<String, String> {
+    if config.scan_all && config.library_guid.trim().is_empty() {
+        return client.scan_all(base, token).await;
+    }
+    let action = if config.scan_all { "全量扫描" } else { "增量扫描" };
+    let selected: Vec<String> = {
+        let guid = config.library_guid.trim();
+        if guid.is_empty() {
+            Vec::new()
+        } else {
+            vec![guid.to_string()]
+        }
+    };
+    client.scan_libraries(base, token, &selected, action).await
+}
+
+/// 定时扫描：只扫描定时扫描多选里勾选的音乐库；未勾选则扫描全部音乐库。
+pub async fn run_scheduled_scan(config: &FnMusicConfig) -> Result<String, String> {
+    let base = api_base(&config.base_url)?;
+    let client = FnMusicClient::new()?;
+    let token = client
+        .login(&base, &config.username, &config.password)
+        .await?;
+    match scan_scheduled_with_token(&client, &base, &token, config).await {
+        Ok(message) => Ok(message),
+        Err(error) if error.contains("token 已过期") => {
+            let token = client
+                .login(&base, &config.username, &config.password)
+                .await?;
+            scan_scheduled_with_token(&client, &base, &token, config).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn scan_scheduled_with_token(
+    client: &FnMusicClient,
+    base: &str,
+    token: &str,
+    config: &FnMusicConfig,
+) -> Result<String, String> {
+    client
+        .scan_libraries(base, token, &config.schedule_library_guids, "定时扫描")
+        .await
+}
+
+/// 登录并读取可选音乐库列表，供设置页下拉框使用。
+pub async fn list_library_options(config: &FnMusicConfig) -> Result<Vec<FnMusicLibrary>, String> {
+    let base = api_base(&config.base_url)?;
+    let client = FnMusicClient::new()?;
+    let token = client
+        .login(&base, &config.username, &config.password)
+        .await?;
+    client.list_libraries(&base, &token).await
 }
 
 /// 只验证地址与凭据，不触发扫描。
@@ -378,6 +614,47 @@ mod tests {
             "https://nas.example.com/music/api/v1"
         );
         assert!(api_base("ftp://nas").is_err());
+    }
+
+    #[test]
+    fn parse_libraries_keeps_guid_name_and_path() {
+        let value = json!({
+            "code": 0,
+            "data": { "list": [
+                { "guid": "g1", "name": "我的音乐", "path": "/music" },
+                { "guid": "", "name": "无效项", "path": "/x" }
+            ] }
+        });
+        let libraries = parse_libraries(&value).unwrap();
+        assert_eq!(
+            libraries,
+            vec![FnMusicLibrary {
+                guid: "g1".into(),
+                name: "我的音乐".into(),
+                path: "/music".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn legacy_schedule_mode_migrates_to_standalone_switch() {
+        let dir = std::env::temp_dir().join(format!(
+            "hotdownloader-fnmusic-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plugins.json");
+        std::fs::write(
+            &file,
+            r#"{"fnmusic":{"enabled":true,"baseUrl":"http://nas:5666","username":"admin","password":"secret","scanMode":"schedule","intervalMinutes":45}}"#,
+        )
+        .unwrap();
+        let store = FnMusicStore::load(&dir);
+        let config = store.config();
+        assert_eq!(config.scan_mode, ScanMode::Delay);
+        assert!(config.schedule_enabled);
+        assert_eq!(config.interval_minutes, 45);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
