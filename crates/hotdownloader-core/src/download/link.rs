@@ -159,6 +159,19 @@ impl DownloadLinkProvider for PlatformDownloadLinkProvider {
                     )
                     .await
                 }
+                // 短视频平台按保存的分享链接/ID 重新解析音频流。
+                Platform::Douyin
+                | Platform::Kuaishou
+                | Platform::Redbook
+                | Platform::Weibo
+                | Platform::Xigua => {
+                    crate::platforms::video_audio::link::get_download_link(
+                        platform,
+                        song_mid,
+                        filename,
+                    )
+                    .await
+                }
                 // 汽水没有按档位取链接的接口，按曲目 ID 重新取详情再挑变体；
                 // 返回的 play_auth 交给下载完成后的整文件解密。
                 Platform::Qishui => {

@@ -377,6 +377,39 @@ pub async fn download_task(
     }
 
     if completed_ok {
+        // 视频源只包含「带音轨的视频」：先抽取纯音频并删除临时视频，
+        // 再进入标签/封面等收尾流程，保证落盘文件只有音频。
+        if crate::platforms::video_audio::needs_audio_extraction(
+            ctx.platform,
+            &ctx.quality_filename,
+        ) {
+            if is_saf {
+                log::error!("任务 {} 视频音频提取暂不支持 SAF 目录", ctx.task_id);
+                progress_sink.error(&ctx.task_id, "视频音频提取暂不支持 SAF 下载目录");
+                completed_ok = false;
+            } else {
+                match crate::platforms::video_audio::extract::extract_audio(
+                    &ctx.task_id,
+                    &download_dir,
+                    config.ffmpeg_path.as_deref(),
+                )
+                .await
+                {
+                    Ok(audio_path) => {
+                        download_dir = audio_path;
+                        *controller.final_path.lock().await = Some(download_dir.clone());
+                    }
+                    Err(error) => {
+                        log::error!("任务 {} 提取视频音频失败: {}", ctx.task_id, error);
+                        progress_sink.error(&ctx.task_id, &error);
+                        completed_ok = false;
+                    }
+                }
+            }
+        }
+    }
+
+    if completed_ok {
         // 文件传输结束，先通知 Rust 任务状态进入 processing，再执行收尾处理。
         progress_sink.file_complete(&ctx.task_id);
 
@@ -544,6 +577,7 @@ mod tests {
             download_lrc_translation: false,
             lyric_romanization: false,
             download_cover: false,
+            ffmpeg_path: None,
         };
         let sink = RecordingSink::default();
 
@@ -712,6 +746,7 @@ mod tests {
                     download_lrc_translation: false,
                     lyric_romanization: false,
                     download_cover: false,
+                    ffmpeg_path: None,
                 },
                 DownloadWorkerPorts {
                     quality_fallback: None,

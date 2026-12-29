@@ -186,7 +186,7 @@ type NavItem = {
     label: string
     /** 窄屏底部导航使用的短标签，缺省时沿用 label */
     shortLabel?: string
-    icon: 'dashboard' | 'search' | 'playlist' | 'upload' | 'task' | 'library' | 'logs' | 'plugins' | 'account' | 'settings'
+    icon: 'dashboard' | 'search' | 'playlist' | 'upload' | 'task' | 'library' | 'logs' | 'plugins' | 'account' | 'cookie' | 'settings'
 }
 
 const primaryItems: NavItem[] = [
@@ -202,6 +202,7 @@ const primaryItems: NavItem[] = [
 
 const secondaryItems: NavItem[] = [
     { key: '/account', label: '账号', shortLabel: '账号', icon: 'account' },
+    { key: '/cookie', label: 'Cookie 设置', shortLabel: 'Cookie', icon: 'cookie' },
     { key: '/settings', label: '设置', icon: 'settings' },
 ]
 

@@ -87,8 +87,17 @@ curl -s $AUTH -X POST "$BASE/api/music/songs/detail" \
 | --- | --- | --- |
 | GET | `/api/library` | `{directory, files:[…]}`，**全量**，不支持过滤分页 |
 | POST | `/api/library/delete` | `{"paths":[…]}` → `{deleted, failed:[{path,error}]}` |
+| POST | `/api/library/rename` | `{"path":"…","title":"新歌名","artist":"新歌手"}` → 改名后的文件条目 + `changed`、`warning?`；分别替换歌名、歌手片段并同步歌名/歌手标签，省略 `artist` 保持原歌手，成功后按插件配置触发飞牛扫描 |
 
-重命名/写标签 HTTP **没有**，只能用 MCP。
+写专辑/歌词等标签 HTTP **没有**，只能用 MCP；改歌名与歌手可以用上面的接口，或 MCP 的 `rename_library_file`（传完整新文件名）。
+
+视频解析凭据按平台保存：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/video-auth` | `{configured, platforms:[{platform, name, configured, cookieLength, cookieKeys, headerNames, defaultHeaders}]}`；只返回摘要，不回显值 |
+| POST | `/api/video-auth` | `{"platform":"douyin|kuaishou|redbook|weibo|xigua","cookie?":"…","headers?":"Name: Value…"}`；未传字段保持原值，保存后返回最新摘要 |
+| DELETE | `/api/video-auth?platform=douyin` | 清除指定平台凭据；不带 `platform` 清除全部平台 |
 
 ### 设置
 
@@ -156,7 +165,7 @@ curl -sN $AUTH "$BASE/api/events"
 
 ## 与 MCP 的差异（记住这几条就够）
 
-1. **曲库改名/写标签只有 MCP**；**汽水详情/封面/个人歌单/签名器状态/日志/SSE 只有 HTTP**。
+1. **曲库写标签只有 MCP**（改歌名 MCP 与 HTTP 都有）；**汽水详情/封面/个人歌单/签名器状态/日志/SSE 只有 HTTP**。
 2. `/api/library` 不支持 `keyword`/`offset`/`limit`（MCP 支持）。
 3. 任务取消/删除是 `POST /api/tasks/{id}/cancel|remove`，不是 DELETE。
 4. MCP 的工具错误是 `isError` + 文本；HTTP 是 4xx + `{"error"}`。判断逻辑要分开写。

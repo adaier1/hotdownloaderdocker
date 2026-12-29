@@ -70,6 +70,12 @@ const routes: RouteRecordRaw[] = [
         meta: { keepAlive: true },
     },
     {
+        path: '/cookie',
+        name: 'cookie',
+        component: () => import('../views/CookieView.vue'),
+        meta: { keepAlive: true },
+    },
+    {
         path: '/settings',
         name: 'settings',
         component: () => import('../views/SettingsView.vue'),

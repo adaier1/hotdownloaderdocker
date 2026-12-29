@@ -19,13 +19,15 @@ fn download_client() -> &'static reqwest::Client {
     DOWNLOAD_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             // 统一使用桌面 Chrome UA：多数音频 CDN 会拒绝非浏览器客户端。
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .user_agent(DEFAULT_DOWNLOAD_UA)
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(300))
             .build()
             .expect("Failed to create download HTTP client")
     })
 }
+
+const DEFAULT_DOWNLOAD_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// 各平台音频 CDN 校验的来源页：用哪个平台下载就用该平台的站点。
 ///
@@ -37,6 +39,11 @@ fn referer_for(platform: Platform) -> Option<&'static str> {
         Platform::Kuwo => Some("https://www.kuwo.cn"),
         Platform::Netease => Some("https://music.163.com"),
         Platform::Bilibili => Some("https://www.bilibili.com"),
+        Platform::Douyin => Some("https://www.douyin.com"),
+        Platform::Kuaishou => Some("https://v.kuaishou.com"),
+        Platform::Redbook => Some("https://www.xiaohongshu.com"),
+        Platform::Weibo => Some("https://weibo.com"),
+        Platform::Xigua => Some("https://www.ixigua.com"),
         Platform::Qishui => Some("https://music.douyin.com"),
     }
 }
@@ -52,7 +59,18 @@ pub async fn request_download_response(
     let mut attempt = 0;
     loop {
         let mut request = download_client().get(url);
-        if let Some(referer) = referer_for(platform) {
+        // 短视频平台按平台沿用用户配置的 Cookie / UA / 自定义请求头，
+        // 未配置时使用默认移动端预设，避免 CDN 因登录态缺失拒绝流。
+        if crate::platforms::video_audio::headers::supports_platform(platform) {
+            let configured = crate::platforms::video_audio::headers::current_for(platform);
+            request = configured.apply_to_platform(
+                request,
+                platform,
+                DEFAULT_DOWNLOAD_UA,
+                &[],
+            );
+        } else if let Some(referer) = referer_for(platform) {
+            // 短视频平台的默认来源页已由预设请求头带入；其余平台继续按站点补 Referer。
             request = request.header("Referer", referer);
         }
         if downloaded > 0 {

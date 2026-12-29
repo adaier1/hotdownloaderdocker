@@ -132,7 +132,9 @@
 | `rename_library_file` | `path`* `newName`* | 自动清洗非法字符，可省略扩展名沿用原扩展名 |
 | `write_library_metadata` | `path`* + `title` `artist` `album` `lyrics` | 只改传入字段；空字符串表示清除 |
 
-曲库作用于**服务端下载目录**，不是任务记录。改名与写标签**只有 MCP 有**，HTTP 无对应接口。
+曲库作用于**服务端下载目录**，不是任务记录。写标签**只有 MCP 有**；改歌名与歌手也可以用 HTTP 的 `POST /api/library/rename`（`{"path","title","artist"}`，分别替换前两段并同步标签，省略 `artist` 保持原歌手）。MCP 改名成功后会按插件配置触发飞牛曲库扫描。
+
+视频解析凭据 `save_video_parse_auth` 需传 `platform`（`douyin`/`kuaishou`/`redbook`/`weibo`/`xigua`），每个平台独立保存 Cookie 与请求头；`cookie`、`headers` 不传时保持原值，传空字符串分别清除 Cookie、恢复默认请求头预设。
 
 ## 调用建议
 

@@ -1,5 +1,11 @@
 # 变更记录
 
+## 未发布
+
+- 「Cookie 设置」改为按视频平台（抖音 / 快手 / 小红书 / 微博 / 西瓜视频）分别保存 Cookie 与请求头，`POST /api/video-auth`、Tauri 命令与 MCP `save_video_parse_auth` 均需传 `platform`，未传字段保持原值；各平台默认预置常用移动端 UA + 对应站点 Referer。旧版全局凭据自动作为各平台初始值迁移。
+- 曲库「改名」改为歌名、歌手两个独立输入框，`POST /api/library/rename` 传 `{"path","title","artist"}`（省略 `artist` 保持原歌手），同步写入歌名/歌手标签；文件名中还有专辑/音质后缀时不允许清空歌手。
+- 曲库改歌名新增网页入口与 HTTP `POST /api/library/rename`（`{"path","title"}`）：只替换歌名、保留歌手等后缀并同步内嵌标题标签；改名成功按飞牛音乐库插件策略触发扫描，同名空操作不触发。MCP `rename_library_file` 改名成功后也会触发扫描。
+
 ## 2.0.0
 
 重写为「判断 → 规划 → 调用」型技能：主文档只讲意图识别、通道决策与硬规则，业务细节拆到 `references/`，并新增与 Rust 源码对齐的自检脚本。

@@ -20,7 +20,8 @@
             <div class="parse-support">
                 <span class="support-label">支持解析</span>
                 <span class="support-item"><strong>网易云音乐 / QQ 音乐 / 酷狗 / 酷我</strong>：歌单、专辑、单曲</span>
-                <span class="support-item"><strong>哔哩哔哩</strong>：视频</span>
+                <span class="support-item"><strong>哔哩哔哩</strong>：视频音频</span>
+                <span class="support-item"><strong>抖音 / 快手 / 小红书 / 微博 / 西瓜视频</strong>：仅解析音频（图文跳过）</span>
                 <span class="support-item"><strong>汽水音乐</strong>：仅单曲</span>
             </div>
 
@@ -75,6 +76,9 @@
                     <div class="result-meta">{{ summary.meta }}</div>
                     <div v-if="singleSong?.preview" class="parse-notice preview-notice">
                         该曲目仅提供 60 秒试听片段
+                    </div>
+                    <div v-if="needsAudioExtract" class="parse-notice preview-notice">
+                        该平台仅提供视频流，下载后会自动提取纯音频（需在设置中配置 FFmpeg）
                     </div>
                     <div v-if="loginNotice" class="parse-notice">
                         <span>{{ loginNotice }}</span>
@@ -159,6 +163,11 @@ const hint = computed(() => detectShareHint(input.value))
 const isAllSelected = computed(() => songs.value.length > 0 && selectedIds.value.length === songs.value.length)
 const isIndeterminate = computed(() => selectedIds.value.length > 0 && selectedIds.value.length < songs.value.length)
 
+// 视频容器流需要 ffmpeg 抽取音轨，提前提示而不是等下载结束才报错。
+const needsAudioExtract = computed(
+    () => singleSong.value?.qualities?.some((q) => q.filename === 'video.mp4') ?? false
+)
+
 // 单曲链接只返回一首歌，界面用它切换成单曲卡片。
 const singleSong = computed<SongInfo | null>(() => {
     if (result.value?.kind !== 'song') return null
@@ -173,7 +182,9 @@ const summary = computed(() => {
         const qualities = (song.qualities ?? []).map((item) => item.quality).join(' / ')
         const meta = [
             song.album ? `专辑：${song.album}` : '',
-            qualities ? `可用音质：${qualities}` : '暂无可用音质（可能需要会员）',
+            qualities
+                ? `${isVideoAudioPlatform(parsed.platform) ? '视频音频 · ' : ''}可用音质：${qualities}`
+                : '暂无可用音质（可能需要会员）',
         ]
         return {
             title: song.title || '未知歌曲',
@@ -212,6 +223,10 @@ function platformName(platform: string) {
 
 function kindName(kind: string) {
     return LINK_KIND_NAMES[kind as keyof typeof LINK_KIND_NAMES] ?? kind
+}
+
+function isVideoAudioPlatform(platform: string) {
+    return ['bilibili', 'douyin', 'kuaishou', 'redbook', 'weibo', 'xigua'].includes(platform)
 }
 
 function fill(url: string) {

@@ -19,6 +19,11 @@
                 <code>message</code> 可以直接显示到通知里，<code>songs</code> 是已创建的任务列表。
                 歌单一次最多处理 20 首（可用 <code>&amp;limit=</code> 调整，上限 100）。
             </p>
+            <p>
+                除音乐链接外，也支持 <strong>B 站、抖音、快手、小红书、微博、西瓜视频</strong> 的视频链接：
+                解析后直接创建音频下载任务，只下载音频（独立音频流直下，仅视频流时由 ffmpeg 提取），图文内容会被跳过。
+                Cookie 与请求头沿用左侧「Cookie 设置」里的配置。
+            </p>
         </div>
     </n-form-item>
 </template>

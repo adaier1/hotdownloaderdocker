@@ -97,6 +97,8 @@ export interface Settings {
     duplicateStrategy?: 'ask' | 'overwrite' | 'rename' | 'cancel'
     // 下载完成后是否发送系统通知
     notifyOnComplete: boolean
+    /** 可选 ffmpeg 路径；仅当视频平台只提供带音轨的视频流时用于提取纯音频。 */
+    ffmpegPath?: string
 }
 
 /** 歌曲可用的单个品质项 */

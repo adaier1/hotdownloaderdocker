@@ -71,6 +71,16 @@ struct DeleteLibraryRequest {
     paths: Vec<String>,
 }
 
+#[derive(Deserialize)]
+struct RenameLibraryRequest {
+    /// 曲库音频文件路径（只取文件名，限定在下载目录内）。
+    path: String,
+    /// 新的歌名。
+    title: String,
+    /// 新的歌手；省略时保持文件名中原有的歌手片段不变。
+    artist: Option<String>,
+}
+
 pub(crate) fn json_response(status: StatusCode, value: Value) -> Response<HttpBody> {
     let bytes = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
     Response::builder()
@@ -1158,6 +1168,36 @@ pub async fn handle(
             Ok(()) => json_response(StatusCode::OK, json!({ "ok": true })),
             Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error),
         },
+        // 视频音频解析的 Cookie 与自定义请求头：按平台分别保存，只回显状态与名称，不回显值。
+        (Method::GET, "/api/video-auth") => match runtime.video_auth.status() {
+            Ok(status) => json_response(StatusCode::OK, json!(status)),
+            Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, error),
+        },
+        (Method::POST, "/api/video-auth") => match read_json(request).await {
+            Ok(value) => match value.get("platform").and_then(Value::as_str) {
+                Some(platform) => {
+                    let cookie = value.get("cookie").and_then(Value::as_str);
+                    let headers = value.get("headers").filter(|item| !item.is_null());
+                    match runtime.video_auth.save(platform, cookie, headers) {
+                        Ok(status) => json_response(StatusCode::OK, json!(status)),
+                        Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+                    }
+                }
+                None => error_response(
+                    StatusCode::BAD_REQUEST,
+                    "缺少 platform（douyin / kuaishou / redbook / weibo / xigua）",
+                ),
+            },
+            Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+        },
+        (Method::DELETE, "/api/video-auth") => {
+            let query = parse_query(request.uri().query().unwrap_or(""));
+            let platform = query.get("platform").map(String::as_str);
+            match runtime.video_auth.clear(platform) {
+                Ok(()) => json_response(StatusCode::OK, json!({ "ok": true })),
+                Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+            }
+        }
         (Method::GET, "/api/settings") => json_response(
             StatusCode::OK,
             json!(runtime.environment.settings_snapshot()),
@@ -1188,6 +1228,28 @@ pub async fn handle(
                         // 文件确实被删掉了才触发扫描，避免空操作也打一次接口。
                         if result.deleted > 0 {
                             runtime.plugins.notify(crate::plugins::Trigger::Delete);
+                        }
+                        json_response(StatusCode::OK, json!(result))
+                    }
+                    Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+                },
+                Err(error) => error_response(StatusCode::BAD_REQUEST, error.to_string()),
+            },
+            Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+        },
+        // 修改曲库歌曲的歌名与歌手：分别替换并同步标签，成功后按插件配置触发飞牛曲库扫描。
+        (Method::POST, "/api/library/rename") => match read_json(request).await {
+            Ok(value) => match serde_json::from_value::<RenameLibraryRequest>(value) {
+                Ok(input) => match hotdownloader_core::library::rename_audio_title(
+                    runtime.environment.default_download_dir(),
+                    &input.path,
+                    &input.title,
+                    input.artist.as_deref(),
+                ) {
+                    Ok(result) => {
+                        // 歌名未变化（空操作）不算改名，不触发扫描。
+                        if result.changed {
+                            runtime.plugins.notify(crate::plugins::Trigger::Rename);
                         }
                         json_response(StatusCode::OK, json!(result))
                     }

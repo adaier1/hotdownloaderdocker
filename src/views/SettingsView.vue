@@ -74,6 +74,7 @@
                 <ConcurrencySetting />
                 <DuplicateStrategySetting />
                 <NotifySetting v-if="native" />
+                <FfmpegPathSetting />
             </n-form>
         </div>
 
@@ -108,6 +109,7 @@ import FeishuNotifySetting from '../components/settings/FeishuNotifySetting.vue'
 import DuplicateStrategySetting from '../components/settings/DuplicateStrategySetting.vue'
 import NotifySetting from '../components/settings/NotifySetting.vue'
 import UpdateChecker from '../components/settings/UpdateChecker.vue'
+import FfmpegPathSetting from '../components/settings/FfmpegPathSetting.vue'
 import { isNativeRuntime } from '../api/runtimeApi'
 import { useSettingsStore } from '../stores/settingsStore'
 import type { Settings } from '../types'
@@ -136,6 +138,7 @@ const settingLabels: Partial<Record<keyof Settings, string>> = {
     lyricRomanization: '歌词罗马音',
     duplicateStrategy: '重复文件处理',
     notifyOnComplete: '完成通知',
+    ffmpegPath: 'FFmpeg 路径',
 }
 
 function settingLabel(field: keyof Settings): string {

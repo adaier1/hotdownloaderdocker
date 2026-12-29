@@ -42,6 +42,8 @@ pub struct DownloadConfig {
     pub download_lrc_translation: bool,
     pub lyric_romanization: bool,
     pub download_cover: bool,
+    /// 可选 ffmpeg 路径；视频音频任务用它从视频流中抽取纯音频。
+    pub ffmpeg_path: Option<String>,
 }
 
 impl DownloadConfig {
@@ -102,6 +104,11 @@ impl DownloadConfig {
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false),
             cover_quality: CoverQuality::from_settings(settings),
+            ffmpeg_path: settings
+                .get("ffmpegPath")
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_string),
         }
     }
 }

@@ -44,6 +44,12 @@
       <circle cx="12" cy="8" r="3.5" />
       <path d="M4.8 20.2a7.2 7.2 0 0 1 14.4 0" />
     </template>
+    <template v-else-if="name === 'cookie'">
+      <path d="M12 3a9 9 0 1 0 9 9 3 3 0 0 0-3-3 2.5 2.5 0 0 1-2.5-2.5A3.5 3.5 0 0 0 12 3z" />
+      <circle cx="8.5" cy="10.5" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="10.5" cy="15" r="0.8" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="14" r="0.8" fill="currentColor" stroke="none" />
+    </template>
     <template v-else-if="name === 'settings'">
       <circle cx="12" cy="12" r="3" />
       <path
@@ -54,6 +60,6 @@
 
 <script setup lang="ts">
 defineProps<{
-  name: 'dashboard' | 'search' | 'playlist' | 'upload' | 'task' | 'library' | 'logs' | 'plugins' | 'account' | 'settings'
+  name: 'dashboard' | 'search' | 'playlist' | 'upload' | 'task' | 'library' | 'logs' | 'plugins' | 'account' | 'cookie' | 'settings'
 }>()
 </script>

@@ -9,7 +9,7 @@ use std::time::Duration;
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-use super::{bilibili, kugou, kuwo, netease, qishui, qqmusic, Platform};
+use super::{bilibili, kugou, kuwo, netease, qishui, qqmusic, video_audio, Platform};
 
 /// 分享链接指向的内容类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +49,8 @@ static URL_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"https?://[^\s<>"'）】」》，。！？、]+"#).expect("分享链接正则编译失败")
 });
 
-const UNSUPPORTED: &str = "暂不支持该链接，目前支持网易云、QQ 音乐、酷狗、酷我、汽水";
+const UNSUPPORTED: &str =
+    "暂不支持该链接，目前支持网易云、QQ 音乐、酷狗、酷我、汽水，以及 B 站、抖音、快手、小红书、微博、西瓜视频的音频解析";
 
 /// 从整段分享文案中取出第一个链接。
 pub fn extract_url(text: &str) -> Option<&str> {
@@ -69,11 +70,26 @@ pub fn detect_platform(url: &str) -> Option<Platform> {
         _ if host.ends_with(".kugou.com") => Platform::Kugou,
         _ if host.ends_with(".kuwo.cn") => Platform::Kuwo,
         _ if host.ends_with("bilibili.com") || host == "b23.tv" => Platform::Bilibili,
-        // 汽水的分享短链与抖音主站同域，只认 qishui 子域和 /qishui/ 分享页。
+        // 汽水的分享短链与抖音主站同域，只认 qishui 子域和 /qishui/ 分享页；
+        // 必须放在抖音域名规则之前。
         _ if bare == "qishui.douyin.com" => Platform::Qishui,
         _ if bare == "music.douyin.com" && url.to_ascii_lowercase().contains("/qishui/") => {
             Platform::Qishui
         }
+        // 视频音频平台按 parse-video-py 的域名映射识别；只取音频，不解析图集。
+        _ if host.ends_with("douyin.com") || host.ends_with("iesdouyin.com") => Platform::Douyin,
+        _ if bare == "kuaishou.com" || host.ends_with(".kuaishou.com") => Platform::Kuaishou,
+        _ if matches!(bare, "xiaohongshu.com" | "xhslink.com" | "xhslink.cn")
+            || host.ends_with(".xiaohongshu.com") =>
+        {
+            Platform::Redbook
+        }
+        _ if bare == "weibo.com" || bare == "weibo.cn"
+            || host.ends_with(".weibo.com") || host.ends_with(".weibo.cn") =>
+        {
+            Platform::Weibo
+        }
+        _ if bare == "ixigua.com" || host.ends_with(".ixigua.com") => Platform::Xigua,
         _ => return None,
     })
 }
@@ -111,6 +127,12 @@ pub fn detect_kind(platform: Platform, url: &str) -> LinkKind {
         ),
         // B 站只有视频：BV 号本身就是单曲，短链（b23.tv）展开后同样是视频。
         Platform::Bilibili => LinkKind::Song,
+        // 短视频平台只有单条作品；图集内容在平台解析器内直接拒绝。
+        Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua => LinkKind::Song,
         // 汽水分享短链离线无法区分单曲与歌单，统一按单曲处理：
         // 单曲占分享的绝大多数，歌单会在取 ID 时给出明确错误。
         Platform::Qishui => {
@@ -174,7 +196,12 @@ pub async fn fetch(
                 Platform::Kugou => kugou::album::fetch_album_songs(separator, id).await,
                 Platform::Kuwo => kuwo::album::fetch_album_songs(separator, id).await,
                 // B 站没有专辑概念。
-                Platform::Bilibili => Err("B 站链接不支持专辑解析".to_string()),
+                Platform::Bilibili
+                | Platform::Douyin
+                | Platform::Kuaishou
+                | Platform::Redbook
+                | Platform::Weibo
+                | Platform::Xigua => Err("视频分享链接不支持专辑解析".to_string()),
                 Platform::Qishui => Err("汽水链接暂不支持专辑解析".to_string()),
             }
         }
@@ -243,6 +270,15 @@ async fn fetch_song(
             Platform::Kugou => kugou::song::fetch_song_detail(separator, &candidate).await,
             Platform::Kuwo => kuwo::song::fetch_song_detail(separator, &candidate).await,
             Platform::Bilibili => bilibili::song::fetch_song_detail(&candidate).await,
+            Platform::Douyin
+            | Platform::Kuaishou
+            | Platform::Redbook
+            | Platform::Weibo
+            | Platform::Xigua => {
+                video_audio::parse(link.platform, &candidate)
+                    .await
+                    .map(|info| video_audio::song_json(&info).to_string())
+            }
             Platform::Qishui => qishui::song::fetch_song_detail(separator, &candidate).await,
         };
         match result {
@@ -303,8 +339,13 @@ async fn fetch_playlist(
         Platform::QqMusic => qqmusic::playlist::fetch_playlist_songs(separator, url).await,
         Platform::Kugou => kugou::playlist::fetch_playlist_songs(separator, url).await,
         Platform::Kuwo => kuwo::playlist::fetch_playlist_songs(separator, url).await,
-        // B 站的合集/收藏夹不在支持范围。
-        Platform::Bilibili => Err("B 站链接不支持歌单解析".to_string()),
+        // 视频平台的合集/收藏夹不在支持范围。
+        Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua => Err("视频分享链接不支持歌单解析".to_string()),
         // 汽水歌单分享链接当前不展开，只支持单曲。
         Platform::Qishui => Err("汽水链接暂不支持歌单解析".to_string()),
     }
@@ -347,6 +388,10 @@ const SHORT_LINK_HOSTS: &[&str] = &[
     "c6.y.qq.com",
     "c.y.qq.com",
     "b23.tv",
+    "v.douyin.com",
+    "v.ixigua.com",
+    "xhslink.com",
+    "xhslink.cn",
 ];
 
 fn is_short_link(url: &str) -> bool {
@@ -403,6 +448,14 @@ fn allowed_redirect(url: &reqwest::Url) -> bool {
                 "bilibili.com",
                 "b23.tv",
                 "douyin.com",
+                "iesdouyin.com",
+                "kuaishou.com",
+                "xiaohongshu.com",
+                "xhslink.com",
+                "xhslink.cn",
+                "weibo.com",
+                "weibo.cn",
+                "ixigua.com",
             ]
             .iter()
             .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
@@ -505,6 +558,12 @@ fn song_id(platform: Platform, url: &str) -> Option<String> {
             .or_else(|| trailing_id(path)),
         // B 站的标识是 BV / av 号，可能出现在路径里，也可能只是整段文案中的一段。
         Platform::Bilibili => super::bilibili::video_id(url),
+        // 视频音频平台直接把整条分享链接交给平台解析器去取作品 ID。
+        Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua => Some(url.to_string()),
         // 汽水只用 19 位曲目 ID；短链需要联网展开，由 `fetch_song` 单独处理。
         Platform::Qishui => super::qishui::track_id_from_text(url),
     }
@@ -530,6 +589,11 @@ fn album_id(platform: Platform, url: &str) -> Option<String> {
                 Platform::Kuwo => segment_after(path, "album_detail"),
                 Platform::Netease => unreachable!("网易云已在上一分支处理"),
                 Platform::Bilibili => None,
+                Platform::Douyin
+                | Platform::Kuaishou
+                | Platform::Redbook
+                | Platform::Weibo
+                | Platform::Xigua => None,
                 Platform::Qishui => None,
             }
         }
@@ -739,5 +803,57 @@ mod tests {
     fn rejects_unsupported_hosts() {
         let error = parse("https://example.com/song/1", None).unwrap_err();
         assert_eq!(error, UNSUPPORTED);
+    }
+
+    #[test]
+    fn detects_video_audio_platforms_and_keeps_qishui_precedence() {
+        let platform = |url| detect_platform(url);
+        assert_eq!(platform("https://v.douyin.com/abc123/"), Some(Platform::Douyin));
+        assert_eq!(platform("https://www.douyin.com/video/7424432820954598707"), Some(Platform::Douyin));
+        assert_eq!(platform("https://qishui.douyin.com/share/song"), Some(Platform::Qishui));
+        assert_eq!(platform("https://music.douyin.com/qishui/share/song"), Some(Platform::Qishui));
+        assert_eq!(platform("https://v.kuaishou.com/8abc"), Some(Platform::Kuaishou));
+        assert_eq!(platform("https://xhslink.com/a/abc"), Some(Platform::Redbook));
+        assert_eq!(platform("https://www.xiaohongshu.com/explore/abc"), Some(Platform::Redbook));
+        assert_eq!(platform("https://weibo.com/tv/show/abcd"), Some(Platform::Weibo));
+        assert_eq!(platform("https://v.ixigua.com/abc/"), Some(Platform::Xigua));
+        assert_eq!(platform("https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV"), Some(Platform::QqMusic));
+        for url in [
+            "https://v.douyin.com/abc123/",
+            "https://v.kuaishou.com/8abc",
+            "https://xhslink.com/a/abc",
+            "https://weibo.com/tv/show/abcd",
+            "https://v.ixigua.com/abc/",
+        ] {
+            assert_eq!(detect_kind(platform(url).unwrap(), url), LinkKind::Song);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "live network smoke test"]
+    async fn live_resolves_and_refreshes_douyin_audio() {
+        let link = resolve("https://www.douyin.com/video/7424432820954598707", None)
+            .await
+            .unwrap();
+        assert_eq!(link.platform, Platform::Douyin);
+        assert_eq!(link.kind, LinkKind::Song);
+        let payload = fetch(&link, "、", "", None).await.unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(value["song"]["platform"], "douyin");
+        let value = &value["song"];
+        assert_eq!(value["mid"], "7424432820954598707");
+        let filename = value["qualities"][0]["filename"]
+            .as_str()
+            .unwrap();
+        assert_eq!(filename, "audio.mp3");
+        let (url, _) = super::video_audio::link::get_download_link(
+            Platform::Douyin,
+            value["mid"].as_str().unwrap(),
+            filename,
+        )
+        .await
+        .unwrap();
+        assert!(url.starts_with("https://"));
+        assert!(super::video_audio::is_audio_url(&url));
     }
 }

@@ -139,8 +139,13 @@ pub async fn prepare_assets(
             Platform::Kuwo => {
                 crate::platforms::kuwo::lyrics::get_lyric_tracks(context.song_id).await
             }
-            // B 站没有歌词接口，返回空歌词，由收尾流程补「暂无歌词」占位。
-            Platform::Bilibili => Ok(LyricTracks::default()),
+            // 视频音频平台没有歌词接口，返回空歌词，由收尾流程补「暂无歌词」占位。
+            Platform::Bilibili
+            | Platform::Douyin
+            | Platform::Kuaishou
+            | Platform::Redbook
+            | Platform::Weibo
+            | Platform::Xigua => Ok(LyricTracks::default()),
             // 汽水歌词随详情接口一起返回，用曲目 ID（mid）查询。
             Platform::Qishui => crate::platforms::qishui::lyrics::get_lyric(&context.song_mid)
                 .await

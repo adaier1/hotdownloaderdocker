@@ -16,7 +16,12 @@ pub async fn fetch_hot_keywords(app: AppHandle, platform: String) -> Result<Stri
         Platform::QqMusic => platforms::qqmusic::suggest::fetch_hot_keywords().await,
         Platform::Kuwo => platforms::kuwo::suggest::fetch_hot_keywords().await,
         Platform::Kugou => platforms::kugou::suggest::fetch_hot_keywords().await,
-        Platform::Bilibili => Err("B 站不支持热搜".into()),
+        Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua => Err("视频平台不支持热搜".into()),
         // 汽水没有公开热搜接口，返回空列表让搜索页保持可用。
         Platform::Qishui => Ok("[]".into()),
     }
@@ -41,7 +46,12 @@ pub async fn fetch_suggestions(
         Platform::QqMusic => platforms::qqmusic::suggest::fetch_suggestions(keyword).await,
         Platform::Kuwo => platforms::kuwo::suggest::fetch_suggestions(keyword).await,
         Platform::Kugou => platforms::kugou::suggest::fetch_suggestions(keyword).await,
-        Platform::Bilibili => Err("B 站不支持搜索建议".into()),
+        Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua => Err("视频平台不支持搜索建议".into()),
         // 汽水没有联想接口，返回空分组，避免搜索输入框报错。
         Platform::Qishui => Ok(
             serde_json::json!({"song": [], "singer": [], "album": [], "mv": []}).to_string(),

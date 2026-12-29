@@ -18,6 +18,7 @@ dist-live
 **/target/
 data/
 data-local/
+data-docker-test/
 downloads/
 *.local
 

@@ -180,6 +180,19 @@ async fn call_tool(
         },
         "check_qr_login" => check_qr_login(runtime, args).await,
         "save_cookie" => save_cookie(runtime, args).await,
+        "save_video_parse_auth" => {
+            let platform = args.get("platform").and_then(Value::as_str).ok_or((
+                -32602,
+                "缺少 platform（douyin / kuaishou / redbook / weibo / xigua）".to_string(),
+            ))?;
+            let cookie = args.get("cookie").and_then(Value::as_str);
+            let headers = args.get("headers").filter(|value| !value.is_null());
+            let status = runtime
+                .video_auth
+                .save(platform, cookie, headers)
+                .map_err(|error| (-32602, error))?;
+            Ok(json!(status))
+        }
         "login_with_credentials" => login_with_credentials(runtime, args).await,
         "logout_account" => logout_account(runtime, args).await,
         // 曲库（下载目录）
@@ -731,11 +744,20 @@ fn rename_library_file(runtime: &ServerRuntime, args: Value) -> Result<Value, St
         .get("newName")
         .and_then(|value| value.as_str())
         .ok_or("缺少 newName")?;
+    let old_name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_string();
     let entry = hotdownloader_core::library::rename_audio_file(
         library_directory(runtime),
         path,
         new_name,
     )?;
+    // 改名也算一次曲库任务：文件名确实变化后触发飞牛曲库扫描，策略由插件配置决定。
+    if entry.name != old_name {
+        runtime.plugins.notify(crate::plugins::Trigger::Rename);
+    }
     serde_json::to_value(entry).map_err(|error| error.to_string())
 }
 
@@ -1021,6 +1043,19 @@ fn tool_definitions() -> Vec<Value> {
                     "cookie": { "type": "string", "description": "完整 Cookie 单行文本，可带 Cookie: 前缀（汽水）" }
                 },
                 "required": ["platform", "cookie"]
+            }),
+        ),
+        tool(
+            "save_video_parse_auth",
+            "按平台配置视频音频解析使用的 Cookie 与自定义请求头（多行 Name: Value 或 JSON 对象/数组），各平台单独保存、互不影响；未传的字段保持原值，只返回配置摘要，不回显值。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "platform": { "type": "string", "enum": ["douyin", "kuaishou", "redbook", "weibo", "xigua"], "description": "目标视频平台" },
+                    "cookie": { "type": "string", "description": "整行 Cookie，可带 Cookie: 前缀；传空字符串清除该平台 Cookie，不传则保持原值" },
+                    "headers": { "type": "string", "description": "自定义请求头（多行 Name: Value 或 JSON 对象/数组）；传空字符串恢复默认预设，不传则保持原值" }
+                },
+                "required": ["platform"]
             }),
         ),
         tool(

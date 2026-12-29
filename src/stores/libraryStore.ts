@@ -1,6 +1,13 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { deleteLibraryFiles, fetchLibrary, type AudioFileEntry, type DeleteResult } from '../api/libraryApi'
+import {
+    deleteLibraryFiles,
+    fetchLibrary,
+    renameLibrarySong,
+    type AudioFileEntry,
+    type DeleteResult,
+    type RenameResult,
+} from '../api/libraryApi'
 import { isNativeRuntime } from '../api/runtimeApi'
 import { useSettingsStore } from './settingsStore'
 
@@ -57,5 +64,16 @@ export const useLibraryStore = defineStore('library', () => {
         return result
     }
 
-    return { files, directory, loading, error, totalSize, load, remove }
+    /** 修改歌名与歌手并刷新列表（改名后文件名、排序都会变化）。 */
+    async function rename(
+        path: string,
+        title: string,
+        artist?: string,
+    ): Promise<RenameResult> {
+        const result = await renameLibrarySong(path, title, artist, directory.value)
+        await load(true)
+        return result
+    }
+
+    return { files, directory, loading, error, totalSize, load, remove, rename }
 })

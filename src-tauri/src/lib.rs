@@ -42,6 +42,13 @@ pub fn run() {
                     .join("qishui-credentials.json"),
             )
             .preload();
+            // 视频音频解析的 Cookie 与自定义请求头：启动时载入进程内缓存。
+            hotdownloader_core::platforms::video_audio::headers::Store::new(
+                app.path()
+                    .app_data_dir()?
+                    .join("video-parse-auth.json"),
+            )
+            .preload();
             // 下载器启动前先恢复持久化任务；后续下载事件才能更新权威任务状态。
             let task_io = Arc::new(adapters::tauri_task_io::TauriTaskIo::new(
                 app.handle().clone(),
@@ -153,6 +160,7 @@ pub fn run() {
             commands::file_ops::create_directory,
             commands::file_ops::list_audio_files,
             commands::file_ops::delete_audio_files,
+            commands::file_ops::rename_audio_title,
             commands::file_ops::open_file_location,
             commands::file_ops::pick_saf_folder,
             commands::file_ops::delete_saf_file,
@@ -184,6 +192,9 @@ pub fn run() {
             commands::api::qishui::clear_qishui_cookie,
             commands::api::qishui::get_qishui_signer_status,
             commands::api::qishui::qishui_song_detail,
+            commands::api::video_auth::get_video_auth_status,
+            commands::api::video_auth::save_video_auth,
+            commands::api::video_auth::clear_video_auth,
             commands::notify::request_notification_permission,
             commands::notify::check_notification_permission,
         ])

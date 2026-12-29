@@ -20,6 +20,21 @@ pub enum Platform {
     /// 哔哩哔哩（仅支持视频链接解析，不参与搜索）
     #[serde(rename = "bilibili")]
     Bilibili,
+    /// 抖音（仅从分享链接提取视频音频）
+    #[serde(rename = "douyin")]
+    Douyin,
+    /// 快手（仅从分享链接提取视频音频）
+    #[serde(rename = "kuaishou")]
+    Kuaishou,
+    /// 小红书（仅从分享链接提取视频音频）
+    #[serde(rename = "redbook")]
+    Redbook,
+    /// 微博（仅从分享链接提取视频音频）
+    #[serde(rename = "weibo")]
+    Weibo,
+    /// 西瓜视频（仅从分享链接提取视频音频）
+    #[serde(rename = "xigua")]
+    Xigua,
     /// 汽水音乐（匿名接口；会员曲目只能拿到试听片段）
     #[serde(rename = "qishui")]
     Qishui,
@@ -34,8 +49,26 @@ impl Platform {
             Self::Kugou => "kugou",
             Self::Netease => "netease",
             Self::Bilibili => "bilibili",
+            Self::Douyin => "douyin",
+            Self::Kuaishou => "kuaishou",
+            Self::Redbook => "redbook",
+            Self::Weibo => "weibo",
+            Self::Xigua => "xigua",
             Self::Qishui => "qishui",
         }
+    }
+
+    /// 是否为「只解析视频中的音频」的短视频平台。
+    pub fn is_video_audio(self) -> bool {
+        matches!(
+            self,
+            Self::Bilibili
+                | Self::Douyin
+                | Self::Kuaishou
+                | Self::Redbook
+                | Self::Weibo
+                | Self::Xigua
+        )
     }
 }
 
@@ -50,6 +83,11 @@ impl FromStr for Platform {
             "kugou" => Ok(Self::Kugou),
             "netease" => Ok(Self::Netease),
             "bilibili" => Ok(Self::Bilibili),
+            "douyin" => Ok(Self::Douyin),
+            "kuaishou" => Ok(Self::Kuaishou),
+            "redbook" => Ok(Self::Redbook),
+            "weibo" => Ok(Self::Weibo),
+            "xigua" => Ok(Self::Xigua),
             "qishui" => Ok(Self::Qishui),
             _ => Err(format!("不支持的平台: {value}")),
         }
@@ -68,6 +106,13 @@ mod tests {
         assert_eq!("netease".parse::<Platform>().unwrap(), Platform::Netease);
         assert_eq!("qishui".parse::<Platform>().unwrap(), Platform::Qishui);
         assert_eq!(Platform::Qishui.as_str(), "qishui");
+        assert_eq!("douyin".parse::<Platform>().unwrap(), Platform::Douyin);
+        assert_eq!("kuaishou".parse::<Platform>().unwrap(), Platform::Kuaishou);
+        assert_eq!("redbook".parse::<Platform>().unwrap(), Platform::Redbook);
+        assert_eq!("weibo".parse::<Platform>().unwrap(), Platform::Weibo);
+        assert_eq!("xigua".parse::<Platform>().unwrap(), Platform::Xigua);
+        assert!(Platform::Douyin.is_video_audio());
+        assert!(!Platform::QqMusic.is_video_audio());
         assert_eq!(
             "other".parse::<Platform>().unwrap_err(),
             "不支持的平台: other"

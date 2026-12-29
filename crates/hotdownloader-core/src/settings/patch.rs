@@ -146,6 +146,10 @@ fn validate_field(
         "namingTemplate" | "artistSeparator" => {
             value.as_str().is_some_and(|text| text.len() <= 512)
         }
+        // 视频音频提取用的 ffmpeg 可执行文件路径（桌面端与 Web 端都允许配置）。
+        "ffmpegPath" => value
+            .as_str()
+            .is_some_and(|text| text.len() <= 1024),
         "duplicateStrategy" => matches!(
             value.as_str(),
             Some("ask" | "overwrite" | "rename" | "cancel")
@@ -207,6 +211,25 @@ mod tests {
         assert_eq!(second.snapshot.settings["maxConcurrent"], 5);
         assert_eq!(second.snapshot.settings["namingTemplate"], "{artist}");
         assert_eq!(second.snapshot.revision, 2);
+    }
+
+    #[test]
+    fn ffmpeg_path_can_be_patched_on_both_scopes() {
+        let start = json!({});
+        let applied = apply_patch(
+            &start,
+            patch("ffmpegPath", json!("C:/tools/ffmpeg.exe"), json!(null)),
+            SettingsScope::Tauri,
+        )
+        .unwrap();
+        assert_eq!(applied.snapshot.settings["ffmpegPath"], "C:/tools/ffmpeg.exe");
+        let applied = apply_patch(
+            &applied.stored,
+            patch("ffmpegPath", json!(""), json!("C:/tools/ffmpeg.exe")),
+            SettingsScope::Web,
+        )
+        .unwrap();
+        assert_eq!(applied.snapshot.settings["ffmpegPath"], "");
     }
 
     #[test]

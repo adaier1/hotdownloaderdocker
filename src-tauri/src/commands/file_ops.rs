@@ -61,6 +61,23 @@ pub fn delete_audio_files(
     hotdownloader_core::library::delete_audio_files(&directory, &paths)
 }
 
+/// 修改曲库音频的歌名与歌手，保留专辑等文件名后缀并同步内嵌标题、歌手标签。
+/// `artist` 省略时保持原歌手片段不变。
+#[command]
+pub fn rename_audio_title(
+    directory: String,
+    path: String,
+    title: String,
+    artist: Option<String>,
+) -> Result<hotdownloader_core::library::RenameResult, String> {
+    hotdownloader_core::library::rename_audio_title(
+        &directory,
+        &path,
+        &title,
+        artist.as_deref(),
+    )
+}
+
 /// 打开文件所在目录并选中文件（Android 上打开文件本身）
 #[command]
 pub fn open_file_location(app: AppHandle, path: String) -> Result<(), String> {

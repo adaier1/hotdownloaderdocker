@@ -322,4 +322,14 @@ mod tests {
         assert_eq!(pick_quality(&song, "128kmp3", &rules), "128kmp3");
         assert_eq!(pick_quality(&json!({}), "flac", &rules), "flac");
     }
+
+    #[test]
+    fn video_audio_quality_is_selected_for_shortcut() {
+        use super::TaskRules;
+        let rules = TaskRules::from_settings(&json!({}));
+        let song = json!({ "qualities": [{ "quality": "192kaac" }] });
+        // 默认「每次询问」时取可用档位；用户指定了音乐音质时同样回退到视频音频的可用档。
+        assert_eq!(pick_quality(&song, "ask", &rules), "192kaac");
+        assert_eq!(pick_quality(&song, "flac", &rules), "192kaac");
+    }
 }

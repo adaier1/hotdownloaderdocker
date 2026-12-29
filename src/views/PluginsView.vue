@@ -72,7 +72,7 @@
                     <span class="form-label">启用插件</span>
                     <n-switch v-model:value="form.enabled" />
                 </div>
-                <p class="form-hint">下载、上传或删除音乐后触发飞牛音乐库扫描。</p>
+                <p class="form-hint">下载、上传、删除或修改歌名后触发飞牛音乐库扫描。</p>
 
                 <n-form-item label="NAS 地址">
                     <n-input v-model:value="form.baseUrl" placeholder="http://192.168.1.10:5666" clearable />

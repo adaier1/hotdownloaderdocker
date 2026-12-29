@@ -75,7 +75,15 @@ pub async fn create_qr_login(app: AppHandle, platform: String) -> Result<String,
     let p = platform.parse::<Platform>()?;
     match p {
         Platform::QqMusic => crate::platforms::qqmusic::login::create_qr_login(app).await,
-        Platform::Kuwo | Platform::Kugou | Platform::Netease | Platform::Bilibili
+        Platform::Kuwo
+        | Platform::Kugou
+        | Platform::Netease
+        | Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua
         | Platform::Qishui => Err(UNSUPPORTED_LOGIN.into()),
     }
 }
@@ -85,7 +93,15 @@ pub async fn check_qr_login(platform: String, qrcode_id: String) -> Result<Strin
     let p = platform.parse::<Platform>()?;
     match p {
         Platform::QqMusic => crate::platforms::qqmusic::login::check_qr_login(qrcode_id).await,
-        Platform::Kuwo | Platform::Kugou | Platform::Netease | Platform::Bilibili
+        Platform::Kuwo
+        | Platform::Kugou
+        | Platform::Netease
+        | Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua
         | Platform::Qishui => Err(UNSUPPORTED_LOGIN.into()),
     }
 }
@@ -110,7 +126,15 @@ pub async fn login_with_uin_authst(
             )
             .await
         }
-        Platform::Kuwo | Platform::Kugou | Platform::Netease | Platform::Bilibili
+        Platform::Kuwo
+        | Platform::Kugou
+        | Platform::Netease
+        | Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua
         | Platform::Qishui => Err(UNSUPPORTED_LOGIN.into()),
     }
 }
@@ -120,7 +144,15 @@ pub async fn logout(app: AppHandle, platform: String) -> Result<(), String> {
     let p = platform.parse::<Platform>()?;
     match p {
         Platform::QqMusic => crate::platforms::qqmusic::login::logout(app).await,
-        Platform::Kuwo | Platform::Kugou | Platform::Netease | Platform::Bilibili
+        Platform::Kuwo
+        | Platform::Kugou
+        | Platform::Netease
+        | Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua
         | Platform::Qishui => Err(UNSUPPORTED_LOGIN.into()),
     }
 }
@@ -130,7 +162,15 @@ pub async fn get_login_status(app: AppHandle, platform: String) -> Result<String
     let p = platform.parse::<Platform>()?;
     match p {
         Platform::QqMusic => crate::platforms::qqmusic::login::get_login_status(app).await,
-        Platform::Kuwo | Platform::Kugou | Platform::Netease | Platform::Bilibili
+        Platform::Kuwo
+        | Platform::Kugou
+        | Platform::Netease
+        | Platform::Bilibili
+        | Platform::Douyin
+        | Platform::Kuaishou
+        | Platform::Redbook
+        | Platform::Weibo
+        | Platform::Xigua
         | Platform::Qishui => Err(UNSUPPORTED_LOGIN.into()),
     }
 }

@@ -15,6 +15,7 @@ pub mod lyric;
 pub mod netease;
 pub mod qishui;
 pub mod qqmusic;
+pub mod video_audio;
 
 const TRACK_PAGE_SIZE: u64 = 30;
 

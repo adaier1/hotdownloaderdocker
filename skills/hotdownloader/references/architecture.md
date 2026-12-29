@@ -54,10 +54,9 @@
 | 能力 | 工具 |
 | --- | --- |
 | 曲库按关键词过滤 + 分页 | `list_library`（HTTP `/api/library` 返回全量） |
-| 曲库文件重命名 | `rename_library_file` |
 | 曲库文件写标签 | `write_library_metadata` |
 
-这两条差异很关键：**曲库改名/写标签只能用 MCP**，别去 REST 找。
+这条差异很关键：**曲库写标签只能用 MCP**，别去 REST 找；改歌名与歌手可以走 MCP 的 `rename_library_file` 或 HTTP 的 `POST /api/library/rename`（传 `title` 与 `artist`）。
 
 ## 结果契约要统一
 
@@ -114,4 +113,4 @@ PY
 2. `curl -s -u user:pass "$BASE/api/mcp"` 取当前 key；
 3. 核对 `~/.workbuddy/mcp.json` 的 `url` 是否 `http://<host>:<port>/mcp?key=<key>`；
 4. 客户端里点"信任"新服务器，重开会话（新加的 MCP 不会热加载）；
-5. 仍然不行就先走 HTTP，功能不受影响（除曲库改名/写标签）。
+5. 仍然不行就先走 HTTP，功能不受影响（除曲库写标签）。

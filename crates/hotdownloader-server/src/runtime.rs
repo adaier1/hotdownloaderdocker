@@ -388,6 +388,8 @@ pub struct ServerRuntime {
     pub netease_store: Arc<hotdownloader_core::platforms::netease::login::Store>,
     /// 汽水登录 Cookie；空值时接口按匿名请求处理。
     pub qishui_store: Arc<hotdownloader_core::platforms::qishui::credentials::Store>,
+    /// 视频音频解析的 Cookie 与自定义请求头。
+    pub video_auth: Arc<hotdownloader_core::platforms::video_audio::headers::Store>,
     pub auth: Arc<RwLock<crate::auth::AccessAuth>>,
     /// 规范化后的数据目录；登录二维码等运行时产物写在这里。
     pub data_dir: PathBuf,
@@ -434,6 +436,12 @@ impl ServerRuntime {
         ));
         // 进程内缓存与磁盘保持一致，请求侧无需每次读文件。
         qishui_store.preload();
+        let video_auth = Arc::new(
+            hotdownloader_core::platforms::video_audio::headers::Store::new(
+                data_dir.join("video-parse-auth.json"),
+            ),
+        );
+        video_auth.preload();
         let links = Arc::new(
             PlatformDownloadLinkProvider::from_credentials_file(
                 data_dir.join("qq-credentials.json"),
@@ -457,6 +465,7 @@ impl ServerRuntime {
             tasks,
             engine: engine.clone(),
             environment,
+            video_auth,
             events,
             logs,
             login_store,

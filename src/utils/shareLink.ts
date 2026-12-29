@@ -14,6 +14,11 @@ export const PLATFORM_NAMES: Record<string, string> = {
     kugou: '酷狗音乐',
     netease: '网易云音乐',
     bilibili: '哔哩哔哩',
+    douyin: '抖音',
+    kuaishou: '快手',
+    redbook: '小红书',
+    weibo: '微博',
+    xigua: '西瓜视频',
     qishui: '汽水音乐',
 }
 
@@ -49,9 +54,17 @@ export function detectSharePlatform(url: string): string | null {
     if (bare === 'kugou.com' || host.endsWith('.kugou.com')) return 'kugou'
     if (bare === 'kuwo.cn' || host.endsWith('.kuwo.cn')) return 'kuwo'
     if (host.endsWith('bilibili.com') || host === 'b23.tv') return 'bilibili'
-    // 汽水分享短链与抖音同域，只认 qishui 子域与 /qishui/ 分享页。
+    // 汽水分享短链与抖音同域，须先于抖音域名判定。
     if (bare === 'qishui.douyin.com') return 'qishui'
     if (bare === 'music.douyin.com' && url.toLowerCase().includes('/qishui/')) return 'qishui'
+    // 视频音频平台：只取音频，不解析图集与视频画面。
+    if (host.endsWith('douyin.com') || host.endsWith('iesdouyin.com')) return 'douyin'
+    if (bare === 'kuaishou.com' || host.endsWith('.kuaishou.com')) return 'kuaishou'
+    if (['xiaohongshu.com', 'xhslink.com', 'xhslink.cn'].includes(bare)
+        || host.endsWith('.xiaohongshu.com')) return 'redbook'
+    if (bare === 'weibo.com' || bare === 'weibo.cn'
+        || host.endsWith('.weibo.com') || host.endsWith('.weibo.cn')) return 'weibo'
+    if (bare === 'ixigua.com' || host.endsWith('.ixigua.com')) return 'xigua'
     return null
 }
 
@@ -88,6 +101,13 @@ export function detectShareKind(platform: string, url: string): ShareLinkKind {
             return classify(route, ['/playlist_detail', '/playlist/'], ['/album_detail', '/album/'], ['/play_detail', '/play/'])
         // B 站只有视频，BV 号本身就是单曲。
         case 'bilibili':
+            return 'song'
+        // 短视频平台每条分享链接都是单条作品；图集在后端直接拒绝。
+        case 'douyin':
+        case 'kuaishou':
+        case 'redbook':
+        case 'weibo':
+        case 'xigua':
             return 'song'
         // 汽水分享短链离线无法区分单曲与歌单，按单曲处理；歌单在后端给出明确错误。
         case 'qishui':
